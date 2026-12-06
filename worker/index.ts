@@ -41,6 +41,7 @@ interface RunRequestBody {
   nextMissionId: number;
   prompt: string;
   category?: string;
+  privateMode?: boolean;
   budgetUsdc: number;
   sponsorWallet?: string;
   arcFundingTxHash?: string;
@@ -56,6 +57,7 @@ interface StoredBlob {
   contentType: string;
   bytes: number;
   storedAt: string;
+  encrypted?: boolean;
   inlineContent?: string;
 }
 
@@ -64,6 +66,46 @@ const WALRUS_TESTNET_PUBLISHERS = [
   "https://publisher.walrus-testnet.walrus.space",
   "https://wal-publisher-testnet.staketab.org",
 ];
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+async function encryptForWalrus(plaintext: string): Promise<{
+  sealedJson: string;
+  keyBase64: string;
+}> {
+  const key = await crypto.subtle.generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"]
+  );
+  const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plaintext);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoded)
+  );
+
+  return {
+    sealedJson: JSON.stringify(
+      {
+        schema: "mitosis.private-envelope.v1",
+        alg: "AES-256-GCM",
+        iv: bytesToBase64(iv),
+        ciphertext: bytesToBase64(ciphertext),
+        note: "Task content is anonymized and encrypted. Only the mission requester holds the decryption key.",
+      },
+      null,
+      2
+    ),
+    keyBase64: bytesToBase64(rawKey),
+  };
+}
 
 async function sha256Base64Url(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -425,24 +467,30 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
 
     const specs = designMutations(parent, domain);
     const createdAt = new Date().toISOString();
+    const isPrivate = body.privateMode !== false;
 
-    // 1. Run BOTH real AI specialists AND publish mission + DNA blobs to Walrus in parallel!
-    const [missionBlob, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
+    const rawMissionJson = JSON.stringify(
+      {
+        schema: "mitosis.mission.v1",
+        missionId,
+        domain,
+        parentAgentId: parent.id,
+        budgetUsdc,
+        prompt: body.prompt.trim(),
+        createdAt,
+      },
+      null,
+      2
+    );
+
+    const sealedMission = isPrivate
+      ? await encryptForWalrus(rawMissionJson)
+      : null;
+
+    // 1. Run BOTH real AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
+    const [missionBlobRaw, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
       publishToWalrus(
-        JSON.stringify(
-          {
-            schema: "mitosis.mission.v1",
-            missionId,
-            domain,
-            parentAgentId: parent.id,
-            budgetUsdc,
-            sponsorWallet,
-            prompt: body.prompt.trim(),
-            createdAt,
-          },
-          null,
-          2
-        ),
+        sealedMission ? sealedMission.sealedJson : rawMissionJson,
         "application/json",
         env
       ),
@@ -454,8 +502,10 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
             parentId: parent.id,
             generation: parent.generation + 1,
             domain,
-            ...specs[0],
-            spawnedForMission: missionId,
+            name: specs[0].name,
+            role: specs[0].role,
+            mutationThesis: specs[0].mutationThesis,
+            systemPrompt: specs[0].systemPrompt,
             createdAt,
           },
           null,
@@ -472,8 +522,10 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
             parentId: parent.id,
             generation: parent.generation + 1,
             domain,
-            ...specs[1],
-            spawnedForMission: missionId,
+            name: specs[1].name,
+            role: specs[1].role,
+            mutationThesis: specs[1].mutationThesis,
+            systemPrompt: specs[1].systemPrompt,
             createdAt,
           },
           null,
@@ -485,6 +537,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       runRealLlm(specs[0].systemPrompt, body.prompt.trim(), env, byok),
       runRealLlm(specs[1].systemPrompt, body.prompt.trim(), env, byok),
     ]);
+
+    const missionBlob: StoredBlob = { ...missionBlobRaw, encrypted: isPrivate };
 
     const dnaBlobs = [dnaBlob0, dnaBlob1];
     const spawnedChildren = specs.map((spec, idx) => ({
@@ -552,13 +606,21 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       },
     ];
 
-    // 3. Publish winning deliverable permanently to Walrus Testnet
+    // 3. Encrypt deliverable with AES-256-GCM before publishing to Walrus (private by default)
     const deliverableMarkdown = outputs[winnerIdx];
-    const deliverableBlob = await publishToWalrus(
-      deliverableMarkdown,
-      "text/markdown",
+    const sealedDeliverable = isPrivate
+      ? await encryptForWalrus(deliverableMarkdown)
+      : null;
+
+    const deliverableBlobRaw = await publishToWalrus(
+      sealedDeliverable ? sealedDeliverable.sealedJson : deliverableMarkdown,
+      sealedDeliverable ? "application/json" : "text/markdown",
       env
     );
+    const deliverableBlob: StoredBlob = {
+      ...deliverableBlobRaw,
+      encrypted: isPrivate,
+    };
 
     return Response.json({
       modelEngine: runA.engine,
@@ -567,6 +629,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         id: missionId,
         parentAgentId: parent.id,
         domain,
+        isPrivate,
+        decryptionKey: sealedDeliverable?.keyBase64,
         modelEngine: runA.engine,
         prompt: body.prompt.trim(),
         budgetUsdc,

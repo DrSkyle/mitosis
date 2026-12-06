@@ -57,6 +57,8 @@ interface MissionRecord {
   id: number;
   parentAgentId: number;
   domain?: string;
+  isPrivate?: boolean;
+  decryptionKey?: string;
   modelEngine?: string;
   prompt: string;
   budgetUsdc: number;
@@ -356,6 +358,7 @@ export function App() {
           nextMissionId: missions.length + 1,
           prompt: prompt.trim(),
           category: selectedCategory,
+          privateMode: true,
           budgetUsdc: numericBudget,
           sponsorWallet: walletAddress ?? undefined,
           arcFundingTxHash,
@@ -732,8 +735,8 @@ export function App() {
                       <input
                         id="mission-budget"
                         type="number"
-                        min="0.01"
-                        step="0.1"
+                        min="0.001"
+                        step="any"
                         className="field-input mono"
                         value={budgetUsdc}
                         onChange={(e) => setBudgetUsdc(e.target.value)}
@@ -1134,53 +1137,61 @@ export function App() {
                 </div>
               ) : (
                 <div className="mission-list">
-                  {missions.map((mission) => (
-                    <article key={mission.id} className="mission-entry">
-                      <div className="mission-head">
-                        <h2 className="mission-prompt">
-                          #{mission.id} {mission.prompt}
-                        </h2>
-                        <span className="mission-budget mono">
-                          {mission.budgetUsdc.toFixed(2)} USDC
-                        </span>
-                      </div>
-                      <div className="deliverable-card">
-                        <MarkdownView content={mission.deliverableMarkdown} />
-                      </div>
-                      <div className="proof-bar mono">
-                        <button
-                          type="button"
-                          className="blob-button mono"
-                          onClick={() =>
-                            void handleInspectBlob(mission.missionBlob)
-                          }
-                        >
-                          Mission brief:{" "}
-                          {truncateBlobId(mission.missionBlob.blobId)}
-                        </button>
-                        <button
-                          type="button"
-                          className="blob-button mono"
-                          onClick={() =>
-                            void handleInspectBlob(mission.deliverableBlob)
-                          }
-                        >
-                          Deliverable:{" "}
-                          {truncateBlobId(mission.deliverableBlob.blobId)}
-                        </button>
-                        {mission.arcFundingTxHash ? (
-                          <a
-                            href={`${arcTestnet.blockExplorers.default.url}/tx/${mission.arcFundingTxHash}`}
-                            target="_blank"
-                            rel="noreferrer"
+                  {missions.map((mission) => {
+                    const winnerEval = mission.evaluations.find(
+                      (e) => e.agentId === mission.winningAgentId
+                    );
+                    return (
+                      <article key={mission.id} className="mission-entry">
+                        <div className="mission-head">
+                          <h2 className="mission-prompt">
+                            Mission #{mission.id} · Winner:{" "}
+                            {winnerEval?.agentName ?? `Agent #${mission.winningAgentId}`}
+                          </h2>
+                          <span className="mission-budget mono">
+                            {mission.budgetUsdc.toFixed(2)} USDC
+                          </span>
+                        </div>
+                        <p className="section-note">
+                          Task prompt and deliverable are anonymized and AES-256-GCM
+                          encrypted on Walrus. Only the winning mutant DNA and settlement
+                          proof are public.
+                        </p>
+                        <div className="proof-bar mono">
+                          <button
+                            type="button"
                             className="blob-button mono"
+                            onClick={() =>
+                              void handleInspectBlob(mission.missionBlob)
+                            }
                           >
-                            Arc tx: {truncateAddress(mission.arcFundingTxHash)}
-                          </a>
-                        ) : null}
-                      </div>
-                    </article>
-                  ))}
+                            Encrypted brief:{" "}
+                            {truncateBlobId(mission.missionBlob.blobId)}
+                          </button>
+                          <button
+                            type="button"
+                            className="blob-button mono"
+                            onClick={() =>
+                              void handleInspectBlob(mission.deliverableBlob)
+                            }
+                          >
+                            Encrypted deliverable:{" "}
+                            {truncateBlobId(mission.deliverableBlob.blobId)}
+                          </button>
+                          {mission.arcFundingTxHash ? (
+                            <a
+                              href={`${arcTestnet.blockExplorers.default.url}/tx/${mission.arcFundingTxHash}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="blob-button mono"
+                            >
+                              Arc tx: {truncateAddress(mission.arcFundingTxHash)}
+                            </a>
+                          ) : null}
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </div>

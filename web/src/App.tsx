@@ -479,6 +479,66 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleOverrideWinner = (
+    mission: MissionRecord,
+    preferredAgentId: number
+  ) => {
+    if (mission.winningAgentId === preferredAgentId) return;
+    const oldWinnerId = mission.winningAgentId;
+    const preferredEval = mission.evaluations.find(
+      (e) => e.agentId === preferredAgentId
+    );
+    if (!preferredEval) return;
+
+    setAgents((prev) =>
+      prev.map((a) => {
+        if (a.id === preferredAgentId) {
+          return {
+            ...a,
+            alive: true,
+            wins: Math.max(1, a.wins + 1),
+            totalEarnedUsdc: Number(
+              (a.totalEarnedUsdc + mission.payouts.winnerUsdc).toFixed(6)
+            ),
+          };
+        }
+        if (a.id === oldWinnerId) {
+          return {
+            ...a,
+            alive: false,
+            wins: Math.max(0, a.wins - 1),
+            totalEarnedUsdc: Math.max(
+              0,
+              Number(
+                (a.totalEarnedUsdc - mission.payouts.winnerUsdc).toFixed(6)
+              )
+            ),
+          };
+        }
+        return a;
+      })
+    );
+
+    setMissions((prev) =>
+      prev.map((m) => {
+        if (m.id !== mission.id) return m;
+        return {
+          ...m,
+          winningAgentId: preferredAgentId,
+          prunedAgentIds: [oldWinnerId],
+          deliverableMarkdown: preferredEval.fullOutput || m.deliverableMarkdown,
+          evaluations: m.evaluations.map((e) => ({
+            ...e,
+            verdict: e.agentId === preferredAgentId ? "winner" : "pruned",
+          })),
+        };
+      })
+    );
+
+    setSelectedParentId(preferredAgentId);
+    setViewingAgentId(preferredAgentId);
+  };
+
   const selectedParent =
     agents.find((a) => a.id === selectedParentId) ?? agents[0];
   const latestMission = missions[0] ?? null;
@@ -934,6 +994,26 @@ export function App() {
                   </div>
 
                   <div className="deliverable-card">
+                    {viewingAgentId !== null &&
+                    viewingAgentId !== latestMission.winningAgentId ? (
+                      <div
+                        className="mission-head"
+                        style={{ marginBottom: "var(--space-md)" }}
+                      >
+                        <span className="section-note">
+                          Viewing AI-pruned specialist. Prefer this answer?
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() =>
+                            handleOverrideWinner(latestMission, viewingAgentId)
+                          }
+                        >
+                          Crown as winner instead
+                        </button>
+                      </div>
+                    ) : null}
                     <MarkdownView
                       content={
                         latestMission.evaluations.find(

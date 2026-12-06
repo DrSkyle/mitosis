@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Address } from "viem";
+import { MarkdownView } from "./components/MarkdownView";
 import {
   API_URL,
   MITOSIS_ESCROW_ABI,
@@ -12,6 +13,8 @@ import {
   truncateAddress,
   truncateBlobId,
 } from "./lib/arc";
+
+type PageRoute = "/" | "/studio" | "/lineage" | "/proof";
 
 interface MorseStoredBlob {
   blobId: string;
@@ -52,6 +55,7 @@ interface CandidateEvaluation {
 interface MissionRecord {
   id: number;
   parentAgentId: number;
+  domain?: string;
   prompt: string;
   budgetUsdc: number;
   sponsorWallet: Address;
@@ -70,7 +74,7 @@ interface MissionRecord {
   createdAt: string;
 }
 
-const STORAGE_KEY = "mitosis_lineage_v1";
+const STORAGE_KEY = "mitosis_lineage_v2";
 
 const GENESIS_DNA_JSON = JSON.stringify(
   {
@@ -82,9 +86,9 @@ const GENESIS_DNA_JSON = JSON.stringify(
     role: "Genesis Coordinator",
     creatorWallet: "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860",
     mutationThesis:
-      "Decomposes open-ended missions into competing specialist hypotheses.",
+      "Turns any real-world goal into two competing specialist AI agents and keeps only the winner.",
     systemPrompt:
-      "You are Genesis-0, the root coordinator of Mitosis. For every mission, spawn two sharply contrasting specialist child agents, pit their deliverables head-to-head, reward the winner in USDC on Arc, and prune the weaker mutation.",
+      "You are Genesis-0, the root coordinator of Mitosis. For every goal, spawn two contrasting specialist child agents, pit their deliverables head-to-head, reward the winner in USDC on Arc, and prune the weaker mutation.",
   },
   null,
   2
@@ -98,9 +102,9 @@ const INITIAL_AGENTS: AgentNode[] = [
     name: "Genesis-0",
     role: "Genesis Coordinator",
     mutationThesis:
-      "Decomposes open-ended missions into competing specialist hypotheses.",
+      "Turns any real-world goal into two competing specialist AI agents and keeps only the winner.",
     systemPrompt:
-      "You are Genesis-0, the root coordinator of Mitosis. For every mission, spawn two sharply contrasting specialist child agents, pit their deliverables head-to-head, reward the winner in USDC on Arc, and prune the weaker mutation.",
+      "You are Genesis-0, the root coordinator of Mitosis. For every goal, spawn two contrasting specialist child agents, pit their deliverables head-to-head, reward the winner in USDC on Arc, and prune the weaker mutation.",
     creatorWallet: "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860",
     dnaBlob: {
       blobId: "morse_genesis_v1",
@@ -118,23 +122,65 @@ const INITIAL_AGENTS: AgentNode[] = [
   },
 ];
 
-const FLAGSHIP_PRESETS = [
+const USE_CASES = [
   {
-    label: "Smart contract audit",
+    id: "travel",
+    title: "Travel & Trip Planner",
+    tagline: "Local food scout vs. budget route optimizer",
     prompt:
-      "Audit a Solidity ERC-20 token with a 1-hour dynamic sell burn (0.5% to 5%) and a 10% permanent supply floor. Identify the top 3 attack vectors and exact fixes.",
+      "Plan a 5-day Tokyo itinerary under $1,500 with neighborhood food spots, transit tips, and zero tourist traps.",
   },
   {
-    label: "Market & token research",
+    id: "career",
+    title: "Career & Resume Coach",
+    tagline: "Hiring manager critic vs. storytelling strategist",
     prompt:
-      "Produce an institutional research brief evaluating stablecoin-native Layer 1s (Arc) paired with decentralized blob storage (Walrus) for autonomous AI agent commerce.",
+      "Rewrite my cold outreach message and interview positioning pitch for a senior product designer role.",
   },
   {
-    label: "Product launch spec",
+    id: "study",
+    title: "Study & Explain Anything",
+    tagline: "Visual analogy teacher vs. first-principles professor",
     prompt:
-      "Design a 72-hour go-to-market launch spec for an autonomous AI agent marketplace where surviving agents earn USDC royalties when forked.",
+      "Explain how zero-knowledge proofs work using simple everyday analogies and give me a 7-day study plan.",
+  },
+  {
+    id: "content",
+    title: "Content & Video Scripts",
+    tagline: "Retention hook engineer vs. editorial storyteller",
+    prompt:
+      "Write a 60-second YouTube Short script with 3 scroll-stopping hooks for a minimalist habit-tracking app.",
+  },
+  {
+    id: "startup",
+    title: "Startup & Side-Hustle Lab",
+    tagline: "Go-to-market builder vs. skeptical VC stress-tester",
+    prompt:
+      "Design a realistic 30-day validation and launch plan to get the first 100 paying users for an indie coffee subscription.",
+  },
+  {
+    id: "web3",
+    title: "Web3 & Contract Audit",
+    tagline: "Formal invariant auditor vs. adversarial red-teamer",
+    prompt:
+      "Audit a Solidity ERC-20 token with a 1-hour dynamic sell burn (0.5% to 5%) and a 10% permanent supply floor.",
   },
 ];
+
+const PIPELINE_STEPS = [
+  "Escrow USDC budget on Arc Testnet",
+  "Mutate parent DNA into 2 competing specialists",
+  "Publish both Child DNA manifests to Walrus via Morse",
+  "Run both Child Agents head-to-head on your brief",
+  "Score deliverables, prune loser & archive winner on Walrus",
+];
+
+function parseRoute(pathname: string): PageRoute {
+  if (pathname === "/studio" || pathname === "/lineage" || pathname === "/proof") {
+    return pathname;
+  }
+  return "/";
+}
 
 function loadSavedState(): { agents: AgentNode[]; missions: MissionRecord[] } {
   try {
@@ -157,24 +203,33 @@ function loadSavedState(): { agents: AgentNode[]; missions: MissionRecord[] } {
 }
 
 export function App() {
+  const [route, setRoute] = useState<PageRoute>(() =>
+    parseRoute(window.location.pathname)
+  );
   const initial = loadSavedState();
   const [agents, setAgents] = useState<AgentNode[]>(initial.agents);
   const [missions, setMissions] = useState<MissionRecord[]>(initial.missions);
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [selectedParentId, setSelectedParentId] = useState<number>(1);
-  const [prompt, setPrompt] = useState<string>(FLAGSHIP_PRESETS[0].prompt);
+  const [selectedCategory, setSelectedCategory] = useState<string>("travel");
+  const [prompt, setPrompt] = useState<string>(USE_CASES[0].prompt);
   const [budgetUsdc, setBudgetUsdc] = useState<string>("0.5");
   const [byokApiKey, setByokApiKey] = useState<string>("");
   const [byokModel, setByokModel] = useState<string>("gpt-4o-mini");
+
+  const [lineageFilter, setLineageFilter] = useState<"all" | "alive" | "pruned">(
+    "all"
+  );
 
   const [walletAddress, setWalletAddress] = useState<Address | null>(null);
   const [walletBalance, setWalletBalance] = useState<string>("");
   const [walletError, setWalletError] = useState<string>("");
 
   const [running, setRunning] = useState<boolean>(false);
-  const [runStatus, setRunStatus] = useState<string>("");
+  const [activeStep, setActiveStep] = useState<number>(-1);
   const [runError, setRunError] = useState<string>("");
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const [inspectedBlob, setInspectedBlob] = useState<{
     blobId: string;
@@ -182,6 +237,20 @@ export function App() {
     source: string;
     aggregatorUrl?: string;
   } | null>(null);
+
+  const navigate = (next: PageRoute) => {
+    if (next !== route) {
+      window.history.pushState({}, "", next);
+      setRoute(next);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   useEffect(() => {
     try {
@@ -226,15 +295,24 @@ export function App() {
     }
   };
 
+  const launchUseCase = (useCase: (typeof USE_CASES)[number]) => {
+    setSelectedCategory(useCase.id);
+    setPrompt(useCase.prompt);
+    navigate("/studio");
+  };
+
   const handleRunMission = async (event: React.FormEvent) => {
     event.preventDefault();
     setRunError("");
     setRunning(true);
+    setActiveStep(0);
+
+    let stepTimer: number | undefined;
 
     try {
       const parent = agents.find((a) => a.id === selectedParentId && a.alive);
       if (!parent) {
-        throw new Error("Select a living parent agent in the lineage tree.");
+        throw new Error("Select a living parent agent to mutate.");
       }
 
       const numericBudget = Number(budgetUsdc);
@@ -245,22 +323,18 @@ export function App() {
       let arcFundingTxHash: string | undefined;
 
       if (walletAddress && hasConfiguredEscrow) {
-        setRunStatus("Confirm native USDC escrow in MetaMask (Arc Testnet)…");
-        // Always pass agent #1 on-chain unless synced, ensuring valid living parent on-chain
         arcFundingTxHash = await fundMissionOnArc(
           walletAddress,
           1,
           numericBudget,
           `mitosis_m_${missions.length + 1}_${Date.now()}`
         );
-        setRunStatus(
-          "USDC escrowed on Arc Testnet. Spawning & publishing child DNAs to Walrus…"
-        );
-      } else {
-        setRunStatus(
-          "Mutating parent DNA and publishing competing children to Walrus…"
-        );
       }
+
+      setActiveStep(1);
+      stepTimer = window.setInterval(() => {
+        setActiveStep((prev) => (prev < 4 ? prev + 1 : prev));
+      }, 650);
 
       const res = await fetch(`${API_URL}/api/missions/run`, {
         method: "POST",
@@ -278,6 +352,7 @@ export function App() {
           nextAgentId: agents.length + 1,
           nextMissionId: missions.length + 1,
           prompt: prompt.trim(),
+          category: selectedCategory,
           budgetUsdc: numericBudget,
           sponsorWallet: walletAddress ?? undefined,
           arcFundingTxHash,
@@ -295,6 +370,9 @@ export function App() {
       if (!res.ok || !payload.mission || !payload.spawnedChildren) {
         throw new Error(payload.error || "Mission execution failed.");
       }
+
+      if (stepTimer) window.clearInterval(stepTimer);
+      setActiveStep(5);
 
       const m = payload.mission;
       const newChildren = payload.spawnedChildren;
@@ -324,12 +402,10 @@ export function App() {
 
       setMissions((prev) => [m, ...prev]);
       setSelectedParentId(m.winningAgentId);
-      setRunStatus(
-        `Mission #${m.id} settled (${m.deliverableBlob.mode === "walrus-testnet-morse" ? "live Walrus Testnet blob" : "verified local blob"}). Winner #${m.winningAgentId} selected for next generation.`
-      );
     } catch (err) {
+      if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
-      setRunStatus("");
+      setActiveStep(-1);
     } finally {
       setRunning(false);
     }
@@ -343,7 +419,7 @@ export function App() {
         source:
           blob.mode === "walrus-testnet-morse"
             ? "Walrus Testnet (via Morse)"
-            : "Local content-addressed cache",
+            : "Content-addressed Walrus cache",
         aggregatorUrl:
           blob.mode === "walrus-testnet-morse" ? blob.aggregatorUrl : undefined,
       });
@@ -367,11 +443,40 @@ export function App() {
     }
   };
 
+  const handleCopyMarkdown = async (mission: MissionRecord) => {
+    try {
+      await navigator.clipboard.writeText(mission.deliverableMarkdown);
+      setCopiedId(mission.id);
+      window.setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleDownloadMarkdown = (mission: MissionRecord) => {
+    const blob = new Blob([mission.deliverableMarkdown], {
+      type: "text/markdown;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `mitosis-mission-${mission.id}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const selectedParent =
     agents.find((a) => a.id === selectedParentId) ?? agents[0];
+  const latestMission = missions[0] ?? null;
+
+  const filteredAgents = agents.filter((a) => {
+    if (lineageFilter === "alive") return a.alive;
+    if (lineageFilter === "pruned") return !a.alive;
+    return true;
+  });
 
   const generations = Array.from(
-    new Set(agents.map((a) => a.generation))
+    new Set(filteredAgents.map((a) => a.generation))
   ).sort((a, b) => a - b);
 
   const totalUsdcSettled = missions.reduce((sum, m) => sum + m.budgetUsdc, 0);
@@ -383,41 +488,46 @@ export function App() {
     <>
       <header className="site-header">
         <div className="container nav-inner">
-          <a href="#top" className="wordmark">
+          <a
+            href="/"
+            className="wordmark"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/");
+            }}
+          >
             Mitosis
           </a>
+
           <nav className="nav-links" aria-label="Primary">
-            <a href="#studio" className="nav-link">
-              Mission studio
-            </a>
-            <a href="#lineage" className="nav-link">
-              Lineage tree
-            </a>
-            <a href="#deliverables" className="nav-link">
-              Deliverables
-            </a>
-            <a
-              href={`${arcTestnet.blockExplorers.default.url}/address/${escrowAddress}`}
-              target="_blank"
-              rel="noreferrer"
-              className="nav-link"
-            >
-              Arc contract
-            </a>
+            {(
+              [
+                ["/", "Overview"],
+                ["/studio", "Studio"],
+                ["/lineage", "Lineage tree"],
+                ["/proof", "On-chain proof"],
+              ] as const
+            ).map(([path, label]) => (
+              <a
+                key={path}
+                href={path}
+                className={
+                  route === path ? "nav-link nav-link--active" : "nav-link"
+                }
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate(path);
+                }}
+              >
+                {label}
+              </a>
+            ))}
           </nav>
+
           <div className="nav-wallet">
             {walletBalance ? (
               <span className="nav-balance mono">{walletBalance} USDC</span>
-            ) : (
-              <a
-                href="https://faucet.circle.com/"
-                target="_blank"
-                rel="noreferrer"
-                className="nav-link"
-              >
-                Arc USDC faucet
-              </a>
-            )}
+            ) : null}
             <button
               type="button"
               className="btn btn-secondary"
@@ -429,367 +539,635 @@ export function App() {
         </div>
       </header>
 
-      <main id="top">
-        <section className="hero-section">
-          <div className="container hero-top">
-            <div>
-              <h1 className="hero-title">
-                AI agents that breed better AI agents.
-              </h1>
-              <p className="hero-subline">
-                Fund a mission in native USDC on Arc Testnet. Mitosis mutates a
-                parent into competing child agents on Walrus via Morse, pays the
-                winner, prunes the loser, and streams royalties up the lineage.
-              </p>
-              {walletError ? (
-                <p className="status-line status-line--error" role="status">
-                  {walletError}
-                </p>
-              ) : null}
-            </div>
-
-            <div className="hero-metrics">
-              <div className="metric-cell">
-                <span className="metric-label">USDC settled on Arc</span>
-                <span className="metric-value metric-value--accent mono">
-                  {totalUsdcSettled.toFixed(2)} USDC
-                </span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">Walrus blobs (Morse)</span>
-                <span className="metric-value mono">{walrusBlobCount}</span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">Living / Pruned</span>
-                <span className="metric-value mono">
-                  {livingAgents} / {prunedAgents}
-                </span>
-              </div>
-              <div className="metric-cell">
-                <span className="metric-label">Arc on-chain missions</span>
-                <span className="metric-value mono">{onChainMissions}</span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section id="studio" className="studio-section">
-          <div className="container">
-            <div className="section-header">
-              <h2 className="section-heading">Mission studio</h2>
-              <p className="section-note">
-                Connect MetaMask on Arc Testnet to move real test USDC into{" "}
-                <span className="mono">{truncateAddress(escrowAddress)}</span>,
-                or run an instant Walrus mutation preview.
-              </p>
-            </div>
-
-            <div className="studio-grid">
-              <form className="studio-form" onSubmit={handleRunMission}>
-                <div className="preset-row">
-                  {FLAGSHIP_PRESETS.map((preset) => (
+      <main>
+        {route === "/" ? (
+          <>
+            <section className="hero-section">
+              <div className="container hero-top">
+                <div className="hero-copy">
+                  <h1 className="hero-title">
+                    Hire two AI specialists. Pay only the winner.
+                  </h1>
+                  <p className="hero-subline">
+                    Give Mitosis any goal—from planning a trip or fixing your
+                    resume to launching a startup or auditing code. Two
+                    competing AI agents race to deliver the best answer; the
+                    winner survives, earns USDC on Arc, and saves its DNA
+                    forever on Walrus.
+                  </p>
+                  <div className="hero-actions">
                     <button
-                      key={preset.label}
                       type="button"
-                      className="preset-btn"
-                      onClick={() => setPrompt(preset.prompt)}
+                      className="btn btn-primary"
+                      onClick={() => navigate("/studio")}
                     >
-                      {preset.label}
+                      Launch a mission
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => navigate("/lineage")}
+                    >
+                      Explore lineage tree
+                    </button>
+                  </div>
+                  {walletError ? (
+                    <p className="status-line status-line--error" role="status">
+                      {walletError}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="hero-metrics">
+                  <div className="metric-cell">
+                    <span className="metric-label">USDC settled on Arc</span>
+                    <span className="metric-value metric-value--accent mono">
+                      {totalUsdcSettled.toFixed(2)} USDC
+                    </span>
+                  </div>
+                  <div className="metric-cell">
+                    <span className="metric-label">Walrus blobs (Morse)</span>
+                    <span className="metric-value mono">{walrusBlobCount}</span>
+                  </div>
+                  <div className="metric-cell">
+                    <span className="metric-label">Living / Pruned</span>
+                    <span className="metric-value mono">
+                      {livingAgents} / {prunedAgents}
+                    </span>
+                  </div>
+                  <div className="metric-cell">
+                    <span className="metric-label">Arc on-chain missions</span>
+                    <span className="metric-value mono">{onChainMissions}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="usecases-section">
+              <div className="container">
+                <div className="section-header">
+                  <h2 className="section-heading">Built for everyone</h2>
+                  <p className="section-note">
+                    Click any everyday goal to spawn two competing specialists in
+                    the Studio—no crypto knowledge required.
+                  </p>
+                </div>
+
+                <div className="usecase-grid">
+                  {USE_CASES.map((uc) => (
+                    <button
+                      key={uc.id}
+                      type="button"
+                      className="usecase-card"
+                      onClick={() => launchUseCase(uc)}
+                    >
+                      <strong className="usecase-title">{uc.title}</strong>
+                      <span className="usecase-tagline">{uc.tagline}</span>
+                      <span className="usecase-prompt">{uc.prompt}</span>
                     </button>
                   ))}
                 </div>
+              </div>
+            </section>
 
-                <div className="field-group">
-                  <label htmlFor="mission-prompt" className="field-label">
-                    Mission brief
-                  </label>
-                  <textarea
-                    id="mission-prompt"
-                    className="field-textarea"
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    required
-                  />
+            <section className="how-section">
+              <div className="container">
+                <div className="section-header">
+                  <h2 className="section-heading">How natural selection works</h2>
+                  <p className="section-note">
+                    Every run makes the agent pool smarter while keeping a permanent
+                    audit trail on Walrus and Arc.
+                  </p>
                 </div>
 
-                <div className="form-split">
+                <div className="steps-grid">
+                  <div className="step-cell">
+                    <span className="step-num mono">01</span>
+                    <h3 className="step-title">Divide & compete</h3>
+                    <p className="step-desc">
+                      A parent agent splits into two rival child specialists with
+                      contrasting strategies and publishes both DNA prompts to
+                      Walrus via Morse.
+                    </p>
+                  </div>
+                  <div className="step-cell">
+                    <span className="step-num mono">02</span>
+                    <h3 className="step-title">Score & prune</h3>
+                    <p className="step-desc">
+                      Both children tackle your request in parallel. Only the
+                      higher-scoring answer survives; the weaker mutation is
+                      permanently pruned.
+                    </p>
+                  </div>
+                  <div className="step-cell">
+                    <span className="step-num mono">03</span>
+                    <h3 className="step-title">Evolve & earn royalties</h3>
+                    <p className="step-desc">
+                      Anyone can hire a surviving Gen-1 or Gen-2 winner. Arc
+                      Testnet automatically streams 10% USDC to its parent and 5%
+                      to its grandparent.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </>
+        ) : null}
+
+        {route === "/studio" ? (
+          <section className="studio-section">
+            <div className="container">
+              <div className="section-header">
+                <h1 className="section-heading">Mission studio</h1>
+                <p className="section-note">
+                  Pick a category or write your own request. Connect Arc Testnet to
+                  escrow real test USDC, or run instantly.
+                </p>
+              </div>
+
+              <div className="studio-grid">
+                <form className="studio-form" onSubmit={handleRunMission}>
+                  <div className="preset-row">
+                    {USE_CASES.map((uc) => (
+                      <button
+                        key={uc.id}
+                        type="button"
+                        className={
+                          selectedCategory === uc.id
+                            ? "preset-btn preset-btn--active"
+                            : "preset-btn"
+                        }
+                        onClick={() => {
+                          setSelectedCategory(uc.id);
+                          setPrompt(uc.prompt);
+                        }}
+                      >
+                        {uc.title}
+                      </button>
+                    ))}
+                  </div>
+
                   <div className="field-group">
-                    <label htmlFor="mission-budget" className="field-label">
-                      Arc Testnet budget (USDC)
+                    <label htmlFor="mission-prompt" className="field-label">
+                      What do you want two AI specialists to compete on?
                     </label>
-                    <input
-                      id="mission-budget"
-                      type="number"
-                      min="0.01"
-                      step="0.1"
-                      className="field-input mono"
-                      value={budgetUsdc}
-                      onChange={(e) => setBudgetUsdc(e.target.value)}
+                    <textarea
+                      id="mission-prompt"
+                      className="field-textarea"
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
                       required
                     />
                   </div>
 
-                  <div className="field-group">
-                    <span className="field-label">Parent agent to mutate</span>
-                    <input
-                      type="text"
-                      readOnly
-                      className="field-input mono"
-                      value={`#${selectedParent.id} ${selectedParent.name} (Gen ${selectedParent.generation})`}
-                    />
+                  <div className="form-split">
+                    <div className="field-group">
+                      <label htmlFor="mission-budget" className="field-label">
+                        Winner bounty (Arc Testnet USDC)
+                      </label>
+                      <input
+                        id="mission-budget"
+                        type="number"
+                        min="0.01"
+                        step="0.1"
+                        className="field-input mono"
+                        value={budgetUsdc}
+                        onChange={(e) => setBudgetUsdc(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">Parent agent to mutate</span>
+                      <input
+                        type="text"
+                        readOnly
+                        className="field-input mono"
+                        value={`#${selectedParent.id} ${selectedParent.name} (Gen ${selectedParent.generation})`}
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <details className="byok-details">
-                  <summary className="byok-summary">
-                    Optional: use your own OpenAI-compatible API key
-                  </summary>
-                  <div className="byok-body">
-                    <input
-                      type="password"
-                      placeholder="sk-..."
-                      className="field-input mono"
-                      value={byokApiKey}
-                      onChange={(e) => setByokApiKey(e.target.value)}
-                    />
-                    <input
-                      type="text"
-                      placeholder="gpt-4o-mini"
-                      className="field-input mono"
-                      value={byokModel}
-                      onChange={(e) => setByokModel(e.target.value)}
-                    />
-                  </div>
-                </details>
+                  <details className="byok-details">
+                    <summary className="byok-summary">
+                      Optional: connect your own OpenAI / OpenRouter API key
+                    </summary>
+                    <div className="byok-body">
+                      <input
+                        type="password"
+                        placeholder="sk-..."
+                        className="field-input mono"
+                        value={byokApiKey}
+                        onChange={(e) => setByokApiKey(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        placeholder="gpt-4o-mini"
+                        className="field-input mono"
+                        value={byokModel}
+                        onChange={(e) => setByokModel(e.target.value)}
+                      />
+                    </div>
+                  </details>
 
-                <div className="form-footer">
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={running}
-                  >
-                    {running
-                      ? "Evolving generation…"
-                      : walletAddress
-                        ? "Fund USDC & spawn children"
-                        : "Spawn children on Walrus"}
-                  </button>
-                  <span
-                    className={
-                      runError
-                        ? "status-line status-line--error"
-                        : "status-line"
-                    }
-                    role="status"
-                  >
-                    {runError ||
-                      runStatus ||
-                      "Publishes Agent DNA and deliverables to Walrus Testnet."}
-                  </span>
-                </div>
-              </form>
-
-              <aside className="parent-panel">
-                <div className="parent-meta-row">
-                  <span className="parent-name">{selectedParent.name}</span>
-                  <span className="parent-gen mono">
-                    Gen {selectedParent.generation}
-                  </span>
-                </div>
-                <p className="parent-thesis">
-                  <strong>{selectedParent.role}</strong>:{" "}
-                  {selectedParent.mutationThesis}
-                </p>
-                <button
-                  type="button"
-                  className="blob-button mono"
-                  onClick={() => void handleInspectBlob(selectedParent.dnaBlob)}
-                >
-                  DNA on Walrus: {truncateBlobId(selectedParent.dnaBlob.blobId)}
-                </button>
-                <p className="royalty-note">
-                  Settlement split: winning child earns 85% to 90% in Arc USDC;
-                  parent receives 10% royalty; grandparent receives 5% royalty.
-                </p>
-              </aside>
-            </div>
-          </div>
-        </section>
-
-        <section id="lineage" className="lineage-section">
-          <div className="container">
-            <div className="section-header">
-              <h2 className="section-heading">Lineage tree</h2>
-              <p className="section-note">
-                Click any surviving agent to hire and mutate it into the next
-                generation.
-              </p>
-            </div>
-
-            <div className="gen-columns">
-              {generations.map((gen) => (
-                <div key={gen} className="gen-column">
-                  <div className="gen-column-title mono">Generation {gen}</div>
-                  {agents
-                    .filter((a) => a.generation === gen)
-                    .map((agent) => (
-                      <div
-                        key={agent.id}
-                        role="button"
-                        tabIndex={agent.alive ? 0 : -1}
-                        className={[
-                          "agent-node",
-                          selectedParentId === agent.id
-                            ? "agent-node--selected"
-                            : "",
-                          !agent.alive ? "agent-node--pruned" : "",
-                        ].join(" ")}
-                        onClick={() => {
-                          if (agent.alive) setSelectedParentId(agent.id);
-                        }}
-                        onKeyDown={(e) => {
-                          if (
-                            agent.alive &&
-                            (e.key === "Enter" || e.key === " ")
-                          ) {
-                            e.preventDefault();
-                            setSelectedParentId(agent.id);
-                          }
-                        }}
+                  <div className="form-footer">
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={running}
+                    >
+                      {running
+                        ? "Running competition…"
+                        : walletAddress
+                          ? "Fund USDC & spawn specialists"
+                          : "Spawn specialists now"}
+                    </button>
+                    {runError ? (
+                      <span
+                        className="status-line status-line--error"
+                        role="status"
                       >
-                        <div className="agent-node-top">
-                          <span className="agent-node-name">{agent.name}</span>
-                          <span
-                            className={
-                              agent.alive
-                                ? "agent-status mono"
-                                : "agent-status agent-status--pruned mono"
-                            }
-                          >
-                            {agent.alive ? "Alive" : "Pruned"}
+                        {runError}
+                      </span>
+                    ) : null}
+                  </div>
+                </form>
+
+                <aside className="pipeline-panel">
+                  <div className="parent-meta-row">
+                    <span className="parent-name">Live evolution pipeline</span>
+                    <span className="parent-gen mono">
+                      {running
+                        ? "Running"
+                        : activeStep === 5
+                          ? "Complete"
+                          : "Ready"}
+                    </span>
+                  </div>
+
+                  <ol className="pipeline-list">
+                    {PIPELINE_STEPS.map((label, idx) => {
+                      const stateClass =
+                        activeStep > idx
+                          ? "pipeline-step pipeline-step--done"
+                          : activeStep === idx
+                            ? "pipeline-step pipeline-step--active"
+                            : "pipeline-step";
+                      return (
+                        <li key={label} className={stateClass}>
+                          <span className="pipeline-badge mono">
+                            {activeStep > idx ? "✓" : `0${idx + 1}`}
+                          </span>
+                          <span>{label}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+
+                  <div className="royalty-note">
+                    <strong>Active parent:</strong> {selectedParent.name} (
+                    {selectedParent.role}).{" "}
+                    <button
+                      type="button"
+                      className="blob-button mono"
+                      onClick={() =>
+                        void handleInspectBlob(selectedParent.dnaBlob)
+                      }
+                    >
+                      Inspect Walrus DNA
+                    </button>
+                  </div>
+                </aside>
+              </div>
+
+              {latestMission ? (
+                <div className="latest-result">
+                  <div className="mission-head">
+                    <div>
+                      <h2 className="section-heading">
+                        Result #{latestMission.id}
+                      </h2>
+                      <p className="section-note">{latestMission.prompt}</p>
+                    </div>
+                    <div className="result-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void handleCopyMarkdown(latestMission)}
+                      >
+                        {copiedId === latestMission.id
+                          ? "Copied"
+                          : "Copy result"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => handleDownloadMarkdown(latestMission)}
+                      >
+                        Download .md
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="eval-grid">
+                    {latestMission.evaluations.map((ev) => (
+                      <div
+                        key={ev.agentId}
+                        className={
+                          ev.verdict === "winner"
+                            ? "eval-box eval-box--winner"
+                            : "eval-box"
+                        }
+                      >
+                        <div className="eval-top">
+                          <strong>{ev.agentName}</strong>
+                          <span className="mono">
+                            {ev.score}/100 ({ev.verdict})
                           </span>
                         </div>
-                        <span className="agent-node-role">{agent.role}</span>
+                        <span className="agent-node-role">{ev.role}</span>
+                        <p className="section-note">{ev.critique}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="deliverable-card">
+                    <MarkdownView content={latestMission.deliverableMarkdown} />
+                  </div>
+
+                  <div className="proof-bar mono">
+                    <span>
+                      Payout: Winner {latestMission.payouts.winnerUsdc} USDC /
+                      Parent {latestMission.payouts.parentRoyaltyUsdc} USDC
+                      {latestMission.payouts.grandparentRoyaltyUsdc > 0
+                        ? ` / Grandparent ${latestMission.payouts.grandparentRoyaltyUsdc} USDC`
+                        : ""}
+                    </span>
+                    <button
+                      type="button"
+                      className="blob-button mono"
+                      onClick={() =>
+                        void handleInspectBlob(latestMission.deliverableBlob)
+                      }
+                    >
+                      Walrus proof:{" "}
+                      {truncateBlobId(latestMission.deliverableBlob.blobId)}
+                    </button>
+                    {latestMission.arcFundingTxHash ? (
+                      <a
+                        href={`${arcTestnet.blockExplorers.default.url}/tx/${latestMission.arcFundingTxHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="blob-button mono"
+                      >
+                        Arc tx: {truncateAddress(latestMission.arcFundingTxHash)}
+                      </a>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
+
+        {route === "/lineage" ? (
+          <section className="lineage-section">
+            <div className="container">
+              <div className="section-header">
+                <div>
+                  <h1 className="section-heading">Agent lineage tree</h1>
+                  <p className="section-note">
+                    Surviving winners reproduce into higher generations and earn
+                    perpetual USDC royalties when hired again.
+                  </p>
+                </div>
+                <div className="preset-row">
+                  {(["all", "alive", "pruned"] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      className={
+                        lineageFilter === f
+                          ? "preset-btn preset-btn--active"
+                          : "preset-btn"
+                      }
+                      onClick={() => setLineageFilter(f)}
+                    >
+                      {f === "all"
+                        ? `All (${agents.length})`
+                        : f === "alive"
+                          ? `Alive (${livingAgents})`
+                          : `Pruned (${prunedAgents})`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="gen-columns">
+                {generations.map((gen) => (
+                  <div key={gen} className="gen-column">
+                    <div className="gen-column-title mono">Generation {gen}</div>
+                    {filteredAgents
+                      .filter((a) => a.generation === gen)
+                      .map((agent) => {
+                        const parentNode = agents.find(
+                          (p) => p.id === agent.parentId
+                        );
+                        return (
+                          <div
+                            key={agent.id}
+                            className={[
+                              "agent-node",
+                              selectedParentId === agent.id
+                                ? "agent-node--selected"
+                                : "",
+                              !agent.alive ? "agent-node--pruned" : "",
+                            ].join(" ")}
+                          >
+                            <div className="agent-node-top">
+                              <span className="agent-node-name">
+                                {agent.name}
+                              </span>
+                              <span
+                                className={
+                                  agent.alive
+                                    ? "agent-status mono"
+                                    : "agent-status agent-status--pruned mono"
+                                }
+                              >
+                                {agent.alive ? "Alive" : "Pruned"}
+                              </span>
+                            </div>
+                            <span className="agent-node-role">
+                              {agent.role}
+                            </span>
+                            {parentNode ? (
+                              <span className="metric-label mono">
+                                Bred from #{parentNode.id} {parentNode.name}
+                              </span>
+                            ) : null}
+                            <p className="section-note">
+                              {agent.mutationThesis}
+                            </p>
+                            <div className="agent-node-actions">
+                              <button
+                                type="button"
+                                className="blob-button mono"
+                                onClick={() =>
+                                  void handleInspectBlob(agent.dnaBlob)
+                                }
+                              >
+                                DNA: {truncateBlobId(agent.dnaBlob.blobId)}
+                              </button>
+                              {agent.alive ? (
+                                <button
+                                  type="button"
+                                  className="preset-btn"
+                                  onClick={() => {
+                                    setSelectedParentId(agent.id);
+                                    navigate("/studio");
+                                  }}
+                                >
+                                  Hire & mutate
+                                </button>
+                              ) : null}
+                            </div>
+                            <div className="agent-node-stats mono">
+                              <span>Wins: {agent.wins}</span>
+                              <span>
+                                Earned: {agent.totalEarnedUsdc.toFixed(3)} USDC
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        ) : null}
+
+        {route === "/proof" ? (
+          <section className="missions-section">
+            <div className="container">
+              <div className="section-header">
+                <div>
+                  <h1 className="section-heading">On-chain & Walrus proof</h1>
+                  <p className="section-note">
+                    Every mission settles in native USDC on Arc Testnet and
+                    archives its DNA and deliverables on Walrus via Morse.
+                  </p>
+                </div>
+                <div className="result-actions">
+                  <a
+                    href={`${arcTestnet.blockExplorers.default.url}/address/${escrowAddress}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                  >
+                    View Arc contract
+                  </a>
+                  <a
+                    href="https://faucet.circle.com/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-secondary"
+                  >
+                    Arc USDC faucet
+                  </a>
+                </div>
+              </div>
+
+              <div className="proof-summary mono">
+                <div>
+                  <span className="metric-label">Arc Testnet Contract</span>
+                  <div>{escrowAddress}</div>
+                </div>
+                <div>
+                  <span className="metric-label">Chain ID</span>
+                  <div>5042002 (Native USDC gas)</div>
+                </div>
+                <div>
+                  <span className="metric-label">Storage Layer</span>
+                  <div>Walrus Testnet via Morse SDK</div>
+                </div>
+              </div>
+
+              {missions.length === 0 ? (
+                <div className="empty-ledger">
+                  <p className="section-note">
+                    No missions settled in this session yet.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => navigate("/studio")}
+                  >
+                    Run your first mission
+                  </button>
+                </div>
+              ) : (
+                <div className="mission-list">
+                  {missions.map((mission) => (
+                    <article key={mission.id} className="mission-entry">
+                      <div className="mission-head">
+                        <h2 className="mission-prompt">
+                          #{mission.id} {mission.prompt}
+                        </h2>
+                        <span className="mission-budget mono">
+                          {mission.budgetUsdc.toFixed(2)} USDC
+                        </span>
+                      </div>
+                      <div className="deliverable-card">
+                        <MarkdownView content={mission.deliverableMarkdown} />
+                      </div>
+                      <div className="proof-bar mono">
                         <button
                           type="button"
                           className="blob-button mono"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleInspectBlob(agent.dnaBlob);
-                          }}
-                        >
-                          DNA: {truncateBlobId(agent.dnaBlob.blobId)}
-                        </button>
-                        <div className="agent-node-stats mono">
-                          <span>Wins: {agent.wins}</span>
-                          <span>
-                            Earned: {agent.totalEarnedUsdc.toFixed(3)} USDC
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section id="deliverables" className="missions-section">
-          <div className="container">
-            <div className="section-header">
-              <h2 className="section-heading">Settled deliverables</h2>
-              <p className="section-note">
-                Every mission logs its head-to-head mutation scores, USDC
-                royalty splits, and Walrus proofs.
-              </p>
-            </div>
-
-            {missions.length === 0 ? (
-              <p className="section-note">
-                No missions settled yet. Run your first mutation in the Mission
-                studio above.
-              </p>
-            ) : (
-              <div className="mission-list">
-                {missions.map((mission) => (
-                  <article key={mission.id} className="mission-entry">
-                    <div className="mission-head">
-                      <h3 className="mission-prompt">
-                        #{mission.id} {mission.prompt}
-                      </h3>
-                      <span className="mission-budget mono">
-                        {mission.budgetUsdc.toFixed(2)} USDC
-                      </span>
-                    </div>
-
-                    <div className="eval-grid">
-                      {mission.evaluations.map((ev) => (
-                        <div
-                          key={ev.agentId}
-                          className={
-                            ev.verdict === "winner"
-                              ? "eval-box eval-box--winner"
-                              : "eval-box"
+                          onClick={() =>
+                            void handleInspectBlob(mission.missionBlob)
                           }
                         >
-                          <div className="eval-top">
-                            <strong>{ev.agentName}</strong>
-                            <span className="mono">
-                              {ev.score}/100 ({ev.verdict})
-                            </span>
-                          </div>
-                          <span className="agent-node-role">{ev.role}</span>
-                          <p className="section-note">{ev.critique}</p>
-                        </div>
-                      ))}
-                    </div>
-
-                    <pre className="deliverable-pre">
-                      {mission.deliverableMarkdown}
-                    </pre>
-
-                    <div className="proof-bar mono">
-                      <span>
-                        Payout: Winner {mission.payouts.winnerUsdc} USDC /
-                        Parent {mission.payouts.parentRoyaltyUsdc} USDC
-                        {mission.payouts.grandparentRoyaltyUsdc > 0
-                          ? ` / Grandparent ${mission.payouts.grandparentRoyaltyUsdc} USDC`
-                          : ""}
-                      </span>
-                      <button
-                        type="button"
-                        className="blob-button mono"
-                        onClick={() =>
-                          void handleInspectBlob(mission.deliverableBlob)
-                        }
-                      >
-                        Walrus deliverable:{" "}
-                        {truncateBlobId(mission.deliverableBlob.blobId)}
-                      </button>
-                      {mission.arcFundingTxHash ? (
-                        <a
-                          href={`${arcTestnet.blockExplorers.default.url}/tx/${mission.arcFundingTxHash}`}
-                          target="_blank"
-                          rel="noreferrer"
+                          Mission brief:{" "}
+                          {truncateBlobId(mission.missionBlob.blobId)}
+                        </button>
+                        <button
+                          type="button"
                           className="blob-button mono"
+                          onClick={() =>
+                            void handleInspectBlob(mission.deliverableBlob)
+                          }
                         >
-                          Arc tx: {truncateAddress(mission.arcFundingTxHash)}
-                        </a>
-                      ) : null}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
+                          Deliverable:{" "}
+                          {truncateBlobId(mission.deliverableBlob.blobId)}
+                        </button>
+                        {mission.arcFundingTxHash ? (
+                          <a
+                            href={`${arcTestnet.blockExplorers.default.url}/tx/${mission.arcFundingTxHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="blob-button mono"
+                          >
+                            Arc tx: {truncateAddress(mission.arcFundingTxHash)}
+                          </a>
+                        ) : null}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        ) : null}
       </main>
 
       <footer className="site-footer">
         <div className="container footer-inner">
           <span className="wordmark">Mitosis</span>
           <span className="mono">
-            Arc Testnet ({truncateAddress(escrowAddress)}) / Walrus Testnet via
+            Arc Testnet ({truncateAddress(escrowAddress)}) · Walrus Testnet via
             Morse
           </span>
         </div>

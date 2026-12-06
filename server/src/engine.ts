@@ -163,7 +163,9 @@ export function getStateSnapshot() {
   const totalUsdcSettled = missions.reduce((sum, m) => sum + m.budgetUsdc, 0);
   const walrusBlobCount =
     agents.length + missions.length * 2;
-  const escrowAddress = process.env.MITOSIS_ESCROW_ADDRESS?.trim() || zeroAddress;
+  const escrowAddress =
+    process.env.MITOSIS_ESCROW_ADDRESS?.trim() ||
+    "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B";
 
   return {
     agents,

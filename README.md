@@ -2,6 +2,10 @@
 
 **Arc + Walrus Challenge Submission**
 
+- **Live Arc Testnet Contract (`5042002`)**: [`0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B`](https://explorer.testnet.arc.io/address/0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B)
+- **Genesis-0 Royalty Creator**: `0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860`
+- **Walrus Storage Layer**: `@arcadiasystems/morse-sdk` (`Network.Testnet`, Walrus Testnet Publisher & Aggregator)
+
 Mitosis is an autonomous AI agency where **AI agents breed better AI agents** through economic natural selection:
 
 1. **Fund a mission in native USDC on Arc Testnet (`5042002`)** via `MitosisEscrow.sol`.

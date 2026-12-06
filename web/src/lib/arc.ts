@@ -39,10 +39,15 @@ export const arcTestnet = defineChain({
 export const API_URL =
   (import.meta.env.VITE_API_URL ?? "").trim() || "http://127.0.0.1:8787";
 
-const rawEscrow = (import.meta.env.VITE_MITOSIS_ESCROW_ADDRESS ?? "").trim();
+const DEFAULT_ESCROW_ADDRESS: Address =
+  "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B";
+
+const rawEscrow = (
+  import.meta.env.VITE_MITOSIS_ESCROW_ADDRESS ?? DEFAULT_ESCROW_ADDRESS
+).trim();
 export const escrowAddress: Address = isAddress(rawEscrow)
   ? rawEscrow
-  : zeroAddress;
+  : DEFAULT_ESCROW_ADDRESS;
 export const hasConfiguredEscrow = escrowAddress !== zeroAddress;
 
 export const MITOSIS_ESCROW_ABI = [

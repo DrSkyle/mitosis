@@ -4,7 +4,8 @@
 **Mitosis** is a Darwinian self-evolving AI agent studio built on **Cloudflare Workers + Workers AI**, **Arc Testnet (`5042002`)**, and **Walrus Testnet** (via Morse / Walrus HTTP Publisher & Aggregator).
 
 - **GitHub Repo**: `https://github.com/DrSkyle/mitosis`
-- **Cloudflare Worker Name**: `mitosis-deevilabs` (`wrangler.toml`)
+- **Cloudflare Worker Name**: `mitosis-devilabs` (`wrangler.toml`)
+- **Live Worker URL**: `https://mitosis-devilabs.devilabs.workers.dev`
 - **Live Arc Testnet Escrow (`5042002`)**: `0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B`
 - **Genesis-0 Royalty Creator**: `0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860`
 - **Walrus Publisher / Aggregator**:

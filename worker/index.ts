@@ -168,12 +168,45 @@ async function publishToWalrus(
   };
 }
 
+function isLikelyTruncated(text: string, finishReason?: string): boolean {
+  if (finishReason === "length") return true;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  // Odd number of fenced code block markers means cut off mid-code-block
+  const fenceCount = (trimmed.match(/```/g) || []).length;
+  if (fenceCount % 2 === 1) return true;
+
+  // Ends with dangling punctuation or list marker
+  if (/[,;:\-+*/(\[{]$/.test(trimmed)) return true;
+
+  // Ends with a dangling connector/preposition word (e.g. "Allocate $500 for")
+  if (
+    /\b(for|and|or|the|to|with|of|in|on|at|by|from|a|an|as|is|are|was|were|that|which|including|such|into|through|about|between|using)$/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+
+  // Last line is prose that lacks terminal punctuation
+  const lastLine = trimmed.split("\n").pop()?.trim() || "";
+  const isHeadingOrTable =
+    /^#{1,6}\s/.test(lastLine) || /^\|.*\|$/.test(lastLine) || /^```$/.test(lastLine);
+  if (!isHeadingOrTable && lastLine.length > 20 && !/[.!?)"'`\]}\u201d\u2019]$/.test(lastLine)) {
+    return true;
+  }
+
+  return false;
+}
+
 async function runRealLlm(
   systemPrompt: string,
   userPrompt: string,
   env: Env,
-  byok?: { apiKey?: string; baseUrl?: string; model?: string }
-): Promise<{ text: string; engine: string }> {
+  byok?: { apiKey?: string; baseUrl?: string; model?: string },
+  options?: { maxTokens?: number; temperature?: number }
+): Promise<{ text: string; engine: string; truncated: boolean }> {
   const apiKey = byok?.apiKey?.trim() || env.LLM_API_KEY?.trim();
   const baseUrl = (
     byok?.baseUrl?.trim() ||
@@ -181,6 +214,8 @@ async function runRealLlm(
     "https://api.openai.com/v1"
   ).replace(/\/$/, "");
   const model = byok?.model?.trim() || env.LLM_MODEL?.trim() || "gpt-4o-mini";
+  const maxTokens = options?.maxTokens ?? 2400;
+  const temperature = options?.temperature ?? 0.7;
 
   // 1. Use BYOK or configured OpenAI-compatible API if provided
   if (apiKey) {
@@ -193,21 +228,31 @@ async function runRealLlm(
         },
         body: JSON.stringify({
           model,
-          temperature: 0.7,
-          max_tokens: 900,
+          temperature,
+          max_tokens: maxTokens,
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: userPrompt },
           ],
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(35000),
       });
       if (res.ok) {
         const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
+          choices?: Array<{
+            finish_reason?: string;
+            message?: { content?: string };
+          }>;
         };
-        const text = data.choices?.[0]?.message?.content?.trim();
-        if (text) return { text, engine: model };
+        const choice = data.choices?.[0];
+        const text = choice?.message?.content?.trim();
+        if (text) {
+          return {
+            text,
+            engine: model,
+            truncated: isLikelyTruncated(text, choice?.finish_reason),
+          };
+        }
       }
     } catch {
       // Fall through to Cloudflare Workers AI
@@ -227,15 +272,17 @@ async function runRealLlm(
             { role: "system", content: systemPrompt },
             { role: "user", content: userPrompt },
           ],
-          max_tokens: 900,
-          temperature: 0.7,
+          max_tokens: maxTokens,
+          temperature,
         });
         if (result?.response?.trim()) {
+          const text = result.response.trim();
           return {
-            text: result.response.trim(),
+            text,
             engine: cfModel.includes("70b")
               ? "Llama 3.3 70B (Cloudflare AI)"
               : "Llama 3.1 8B (Cloudflare AI)",
+            truncated: isLikelyTruncated(text),
           };
         }
       } catch {
@@ -367,27 +414,56 @@ async function judgeCompetingOutputs(
   nameB: string,
   outputB: string,
   env: Env,
-  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+  byok?: { apiKey?: string; baseUrl?: string; model?: string },
+  truncatedFlags?: [boolean, boolean]
 ): Promise<JudgeVerdict> {
-  const judgeSystem =
-    'You are an impartial, strict AI evolutionary judge (PromptBreeder / TextGrad rubric). Score two specialist responses 1-100 on specificity, depth, and real-world usefulness. Also produce a 1-sentence textual gradient ("nextGenGradient") telling the next generation how to beat the winner. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
+  const isTruncA = truncatedFlags?.[0] ?? isLikelyTruncated(outputA);
+  const isTruncB = truncatedFlags?.[1] ?? isLikelyTruncated(outputB);
 
-  const judgeUser = `User Request:\n${missionPrompt}\n\n--- RESPONSE 0 (${nameA}) ---\n${outputA.slice(0, 1800)}\n\n--- RESPONSE 1 (${nameB}) ---\n${outputB.slice(0, 1800)}`;
+  const judgeSystem =
+    'You are an impartial, strict AI evolutionary judge (PromptBreeder / TextGrad rubric). Score two specialist responses 1-100 on: (1) completeness and finish (did it finish all requested sections cleanly without cutting off?), (2) specificity and actionability, (3) depth, and (4) real-world usefulness. CRITICAL RULE: A response that is cut off mid-sentence, truncated, or missing requested sections MUST be heavily penalized (score <= 62) and MUST NOT beat a complete response. Do not reward bloated or fabricated vanity metrics over a complete, coherent, executable answer. Also produce a 1-sentence textual gradient ("nextGenGradient") telling the next generation how to beat the winner. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
+
+  const statusA = isTruncA ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
+  const statusB = isTruncB ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
+  const judgeUser = `User Request:\n${missionPrompt}\n\n--- RESPONSE 0 (${nameA}) [STATUS: ${statusA}] ---\n${outputA.slice(0, 12000)}\n\n--- RESPONSE 1 (${nameB}) [STATUS: ${statusB}] ---\n${outputB.slice(0, 12000)}`;
+
+  const applyCompletenessGuard = (v: JudgeVerdict): JudgeVerdict => {
+    let { winnerIndex, scoreA, scoreB, critiqueA, critiqueB, nextGenGradient } = v;
+    if (isTruncA && !isTruncB) {
+      scoreA = Math.min(scoreA, 62);
+      scoreB = Math.max(scoreB, scoreA + 10);
+      winnerIndex = 1;
+      if (!/truncat|cut off|incomplete/i.test(critiqueA)) {
+        critiqueA = `Cut off mid-sentence before finishing the plan. ${critiqueA}`;
+      }
+    } else if (isTruncB && !isTruncA) {
+      scoreB = Math.min(scoreB, 62);
+      scoreA = Math.max(scoreA, scoreB + 10);
+      winnerIndex = 0;
+      if (!/truncat|cut off|incomplete/i.test(critiqueB)) {
+        critiqueB = `Cut off mid-sentence before finishing the plan. ${critiqueB}`;
+      }
+    }
+    return { winnerIndex, scoreA, scoreB, critiqueA, critiqueB, nextGenGradient };
+  };
 
   try {
-    const { text } = await runRealLlm(judgeSystem, judgeUser, env, byok);
+    const { text } = await runRealLlm(judgeSystem, judgeUser, env, byok, {
+      maxTokens: 900,
+      temperature: 0.2,
+    });
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]) as Partial<JudgeVerdict>;
-      const scoreA = Math.max(50, Math.min(99, Number(parsed.scoreA) || 84));
-      const scoreB = Math.max(50, Math.min(99, Number(parsed.scoreB) || 86));
+      const scoreA = Math.max(40, Math.min(99, Number(parsed.scoreA) || 84));
+      const scoreB = Math.max(40, Math.min(99, Number(parsed.scoreB) || 86));
       const winnerIndex: 0 | 1 =
         parsed.winnerIndex === 0 || parsed.winnerIndex === 1
           ? parsed.winnerIndex
           : scoreA >= scoreB
             ? 0
             : 1;
-      return {
+      return applyCompletenessGuard({
         winnerIndex,
         scoreA,
         scoreB,
@@ -398,28 +474,39 @@ async function judgeCompetingOutputs(
         nextGenGradient:
           parsed.nextGenGradient ||
           "Push deeper on quantitative edge cases and cite concrete failure thresholds.",
-      };
+      });
     }
   } catch {
     // Fallback scoring if judge JSON parse fails
   }
 
-  const winnerIndex: 0 | 1 = outputA.length >= outputB.length ? 0 : 1;
-  return {
+  const winnerIndex: 0 | 1 =
+    isTruncA !== isTruncB
+      ? isTruncA
+        ? 1
+        : 0
+      : outputA.length >= outputB.length
+        ? 0
+        : 1;
+  return applyCompletenessGuard({
     winnerIndex,
-    scoreA: winnerIndex === 0 ? 91 : 84,
-    scoreB: winnerIndex === 1 ? 91 : 84,
+    scoreA: winnerIndex === 0 ? 89 : isTruncA ? 58 : 82,
+    scoreB: winnerIndex === 1 ? 89 : isTruncB ? 58 : 82,
     critiqueA:
       winnerIndex === 0
-        ? "Delivered more concrete, actionable detail tailored directly to the brief."
-        : "Solid perspective, but slightly less comprehensive than the competing specialist.",
+        ? "Delivered a complete, actionable response tailored directly to the brief."
+        : isTruncA
+          ? "Response cut off mid-sentence before completing the brief."
+          : "Solid perspective, but outscored on completeness and practical execution.",
     critiqueB:
       winnerIndex === 1
-        ? "Delivered sharper specificity and more immediately usable recommendations."
-        : "Good alternative framing, but outscored on depth and practical execution.",
+        ? "Delivered a complete, sharper, and more immediately usable response."
+        : isTruncB
+          ? "Response cut off mid-sentence before completing the brief."
+          : "Good alternative framing, but outscored on completeness and depth.",
     nextGenGradient:
-      "Tighten concrete examples and stress-test the primary bottleneck more rigorously.",
-  };
+      "Ensure every requested section finishes cleanly with concrete, non-generic execution steps.",
+  });
 }
 
 async function handleRunMission(request: Request, env: Env): Promise<Response> {
@@ -544,6 +631,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     }));
 
     const outputs = [runA.text, runB.text];
+    const truncatedFlags: [boolean, boolean] = [runA.truncated, runB.truncated];
 
     // 2. Real AI Judge evaluates both outputs head-to-head and produces nextGenGradient
     const verdict = await judgeCompetingOutputs(
@@ -553,7 +641,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       spawnedChildren[1].name,
       outputs[1],
       env,
-      byok
+      byok,
+      truncatedFlags
     );
 
     const winnerIdx = verdict.winnerIndex;
@@ -567,12 +656,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       computeTier = "Pro Tournament (2 Specialists + Judge + Red-Team Synthesis Pass)";
       try {
         const synthesis = await runRealLlm(
-          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, exhaustive final Markdown report.`,
+          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, complete, well-finished final Markdown report.`,
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Answer:\n${outputs[winnerIdx]}\n\nRival Specialist Answer:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
-          byok
+          byok,
+          { maxTokens: 2800, temperature: 0.6 }
         );
-        finalDeliverable = synthesis.text;
+        if (!synthesis.truncated || truncatedFlags[winnerIdx]) {
+          finalDeliverable = synthesis.text;
+        }
       } catch {
         // Keep Round-1 winner output if refinement pass fails
       }
@@ -580,12 +672,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       computeTier = "Deep Reflexion (2 Specialists + Judge + Reflexion Refinement Pass)";
       try {
         const refined = await runRealLlm(
-          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean Markdown.`,
+          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean, complete Markdown.`,
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
-          byok
+          byok,
+          { maxTokens: 2600, temperature: 0.6 }
         );
-        finalDeliverable = refined.text;
+        if (!refined.truncated || truncatedFlags[winnerIdx]) {
+          finalDeliverable = refined.text;
+        }
       } catch {
         // Keep Round-1 winner output if refinement pass fails
       }

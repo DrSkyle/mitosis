@@ -241,6 +241,9 @@ export function App() {
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [runError, setRunError] = useState<string>("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [copiedPromptAgentId, setCopiedPromptAgentId] = useState<number | null>(
+    null
+  );
   const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
 
   const [inspectedBlob, setInspectedBlob] = useState<{
@@ -457,13 +460,46 @@ export function App() {
     }
   };
 
-  const handleCopyMarkdown = async (mission: MissionRecord) => {
+  const copyTextReliable = async (text: string): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(mission.deliverableMarkdown);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fall back to textarea copy below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyMarkdown = async (mission: MissionRecord) => {
+    const activeId = viewingAgentId ?? mission.winningAgentId;
+    const textToCopy =
+      mission.evaluations.find((e) => e.agentId === activeId)?.fullOutput ||
+      mission.deliverableMarkdown;
+    if (await copyTextReliable(textToCopy)) {
       setCopiedId(mission.id);
       window.setTimeout(() => setCopiedId(null), 1800);
-    } catch {
-      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleCopyAgentPrompt = async (agent: AgentNode) => {
+    if (await copyTextReliable(agent.systemPrompt)) {
+      setCopiedPromptAgentId(agent.id);
+      window.setTimeout(() => setCopiedPromptAgentId(null), 1800);
     }
   };
 
@@ -1160,12 +1196,12 @@ export function App() {
                                   type="button"
                                   className="preset-btn"
                                   onClick={() =>
-                                    void navigator.clipboard.writeText(
-                                      agent.systemPrompt
-                                    )
+                                    void handleCopyAgentPrompt(agent)
                                   }
                                 >
-                                  Copy prompt
+                                  {copiedPromptAgentId === agent.id
+                                    ? "Copied!"
+                                    : "Copy prompt"}
                                 </button>
                                 {agent.alive ? (
                                   <button

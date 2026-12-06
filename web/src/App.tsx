@@ -3,6 +3,12 @@ import type { Address } from "viem";
 import { AppPreviewArena } from "./components/AppPreviewArena";
 import { MarkdownView } from "./components/MarkdownView";
 import {
+  INITIAL_SKILLS,
+  SkillGenePool,
+  type SkillGene,
+  type SquadClade,
+} from "./components/SkillGenePool";
+import {
   API_URL,
   MITOSIS_ESCROW_ABI,
   arcPublicClient,
@@ -27,15 +33,27 @@ interface MorseStoredBlob {
   inlineContent?: string;
 }
 
+interface QualityAxes {
+  completeness: number;
+  craft: number;
+  functionality: number;
+  novelty: number;
+}
+
 interface AgentNode {
   id: number;
   parentId: number;
   generation: number;
+  squad?: SquadClade;
+  elo?: number;
+  rank?: string;
   operator?: string;
   name: string;
   role: string;
   mutationThesis: string;
   mutationDiff?: string;
+  mutationStrategy?: string;
+  splicedSkillIds?: string[];
   systemPrompt: string;
   lastCritique?: string;
   creatorWallet: Address;
@@ -53,6 +71,8 @@ interface CandidateEvaluation {
   operator?: string;
   mutationDiff?: string;
   score: number;
+  axes?: QualityAxes;
+  eloAfter?: number;
   verdict: "winner" | "pruned";
   critique: string;
   outputPreview?: string;
@@ -62,6 +82,8 @@ interface CandidateEvaluation {
 interface MissionRecord {
   id: number;
   mode?: "app" | "text";
+  squad?: SquadClade;
+  splicedSkillIds?: string[];
   parentAgentId: number;
   domain?: string;
   computeTier?: string;
@@ -88,6 +110,50 @@ interface MissionRecord {
 }
 
 const STORAGE_KEY = "mitosis_lineage_v2";
+const SKILLS_STORAGE_KEY = "mitosis_skills_v1";
+
+const SQUAD_CLADES: Array<{
+  id: SquadClade;
+  name: string;
+  subtitle: string;
+  defaultMode: "app" | "text";
+}> = [
+  {
+    id: "forge",
+    name: "Forge Squad",
+    subtitle: "Software & App Dev",
+    defaultMode: "app",
+  },
+  {
+    id: "atelier",
+    name: "Atelier Squad",
+    subtitle: "Human-Craft UI/UX",
+    defaultMode: "app",
+  },
+  {
+    id: "oracle",
+    name: "Oracle Squad",
+    subtitle: "Strategy & Research",
+    defaultMode: "text",
+  },
+  {
+    id: "sentinel",
+    name: "Sentinel Squad",
+    subtitle: "Web3 & Security",
+    defaultMode: "text",
+  },
+];
+
+function loadSavedSkills(): SkillGene[] {
+  try {
+    const raw = window.localStorage.getItem(SKILLS_STORAGE_KEY);
+    if (!raw) return INITIAL_SKILLS;
+    const parsed = JSON.parse(raw) as SkillGene[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_SKILLS;
+  } catch {
+    return INITIAL_SKILLS;
+  }
+}
 
 const GENESIS_DNA_JSON = JSON.stringify(
   {
@@ -276,6 +342,8 @@ export function App() {
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [missionMode, setMissionMode] = useState<"app" | "text">("app");
+  const [selectedSquad, setSelectedSquad] = useState<SquadClade>("forge");
+  const [skills, setSkills] = useState<SkillGene[]>(() => loadSavedSkills());
   const [selectedParentId, setSelectedParentId] = useState<number>(1);
   const [selectedCategory, setSelectedCategory] = useState<string>(
     APP_USE_CASES[0].id
@@ -288,6 +356,7 @@ export function App() {
   const [lineageFilter, setLineageFilter] = useState<"all" | "alive" | "pruned">(
     "all"
   );
+  const [squadFilter, setSquadFilter] = useState<SquadClade | "all">("all");
 
   const [walletAddress, setWalletAddress] = useState<Address | null>(null);
   const [walletBalance, setWalletBalance] = useState<string>("");
@@ -333,6 +402,44 @@ export function App() {
       // Ignore storage quota errors
     }
   }, [agents, missions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SKILLS_STORAGE_KEY, JSON.stringify(skills));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [skills]);
+
+  const handleToggleSkill = (id: string) => {
+    setSkills((prev) => {
+      const activeCount = prev.filter((s) => s.active).length;
+      return prev.map((s) => {
+        if (s.id !== id) return s;
+        if (!s.active && activeCount >= 4) return s;
+        return { ...s, active: !s.active };
+      });
+    });
+  };
+
+  const handleAddSkill = (
+    skill: Omit<SkillGene, "id" | "runs" | "wins" | "avgScore">
+  ) => {
+    setSkills((prev) => [
+      {
+        ...skill,
+        id: `skill-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        runs: 0,
+        wins: 0,
+        avgScore: 85,
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleRemoveSkill = (id: string) => {
+    setSkills((prev) => prev.filter((s) => s.id !== id));
+  };
 
   useEffect(() => {
     const readChainStats = async () => {
@@ -418,6 +525,11 @@ export function App() {
         setActiveStep((prev) => (prev < 4 ? prev + 1 : prev));
       }, 650);
 
+      const activeSkillsPayload = skills
+        .filter((s) => s.active)
+        .slice(0, 4)
+        .map((s) => ({ id: s.id, name: s.name, content: s.content }));
+
       const res = await fetch(`${API_URL}/api/missions/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -426,9 +538,12 @@ export function App() {
             id: parent.id,
             parentId: parent.parentId,
             generation: parent.generation,
+            squad: parent.squad ?? selectedSquad,
+            elo: parent.elo ?? 1200,
             name: parent.name,
             role: parent.role,
             systemPrompt: parent.systemPrompt,
+            mutationStrategy: parent.mutationStrategy,
             lastCritique: parent.lastCritique,
           },
           hasGrandparent: parent.parentId !== 0,
@@ -436,6 +551,8 @@ export function App() {
           nextMissionId: missions.length + 1,
           prompt: targetPrompt,
           mode: targetMode,
+          squad: selectedSquad,
+          activeSkills: activeSkillsPayload,
           previousAppCode: options?.previousAppCode,
           category: selectedCategory,
           privateMode: true,
@@ -488,6 +605,24 @@ export function App() {
       setMissions((prev) => [m, ...prev]);
       setSelectedParentId(m.winningAgentId);
       setViewingAgentId(m.winningAgentId);
+
+      // Curate Skill Gene Pool fitness from match outcome
+      const winnerEval = m.evaluations.find((e) => e.agentId === m.winningAgentId);
+      if (winnerEval && activeSkillsPayload.length > 0) {
+        const splicedSet = new Set(activeSkillsPayload.map((s) => s.id));
+        const wonStrong = winnerEval.score >= 82;
+        setSkills((prev) =>
+          prev.map((sk) => {
+            if (!splicedSet.has(sk.id)) return sk;
+            const nextRuns = sk.runs + 1;
+            const nextWins = sk.wins + (wonStrong ? 1 : 0);
+            const nextAvg = Math.round(
+              (sk.avgScore * sk.runs + winnerEval.score) / nextRuns
+            );
+            return { ...sk, runs: nextRuns, wins: nextWins, avgScore: nextAvg };
+          })
+        );
+      }
     } catch (err) {
       if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
@@ -673,8 +808,11 @@ export function App() {
   const latestMission = missions[0] ?? null;
 
   const filteredAgents = agents.filter((a) => {
-    if (lineageFilter === "alive") return a.alive;
-    if (lineageFilter === "pruned") return !a.alive;
+    if (lineageFilter === "alive" && !a.alive) return false;
+    if (lineageFilter === "pruned" && a.alive) return false;
+    if (squadFilter !== "all" && (a.squad ?? "forge") !== squadFilter) {
+      return false;
+    }
     return true;
   });
 
@@ -890,6 +1028,38 @@ export function App() {
 
               <div className="studio-grid">
                 <form className="studio-form" onSubmit={handleRunMission}>
+                  <div className="field-group">
+                    <span className="field-label">Squad clade (taxonomy &amp; hierarchy)</span>
+                    <div className="squad-grid">
+                      {SQUAD_CLADES.map((sq) => (
+                        <button
+                          key={sq.id}
+                          type="button"
+                          className={
+                            selectedSquad === sq.id
+                              ? "squad-btn squad-btn--active"
+                              : "squad-btn"
+                          }
+                          onClick={() => {
+                            setSelectedSquad(sq.id);
+                            setMissionMode(sq.defaultMode);
+                            const list =
+                              sq.defaultMode === "app"
+                                ? APP_USE_CASES
+                                : USE_CASES;
+                            if (!list.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(list[0].id);
+                              setPrompt(list[0].prompt);
+                            }
+                          }}
+                        >
+                          <span className="squad-btn-title">{sq.name}</span>
+                          <span className="squad-btn-sub">{sq.subtitle}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="mode-switcher" role="tablist" aria-label="Mission mode">
                     <button
                       type="button"
@@ -1002,6 +1172,13 @@ export function App() {
                       />
                     </div>
                   </div>
+
+                  <SkillGenePool
+                    skills={skills}
+                    onToggleSkill={handleToggleSkill}
+                    onAddSkill={handleAddSkill}
+                    onRemoveSkill={handleRemoveSkill}
+                  />
 
                   <details className="byok-details">
                     <summary className="byok-summary">
@@ -1152,12 +1329,29 @@ export function App() {
                             <strong>{ev.agentName}</strong>
                             <span className="mono">
                               {ev.score}/100 ({ev.verdict})
+                              {ev.eloAfter ? ` · Elo ${ev.eloAfter}` : ""}
                             </span>
                           </div>
                           <span className="agent-node-role">
                             {ev.role}
                             {ev.operator ? ` · ${ev.operator}` : ""}
                           </span>
+                          {ev.axes ? (
+                            <div className="axes-row mono">
+                              <span className="axis-pill">
+                                Craft {ev.axes.craft}
+                              </span>
+                              <span className="axis-pill">
+                                Func {ev.axes.functionality}
+                              </span>
+                              <span className="axis-pill">
+                                Complete {ev.axes.completeness}
+                              </span>
+                              <span className="axis-pill">
+                                Novelty {ev.axes.novelty}
+                              </span>
+                            </div>
+                          ) : null}
                           {ev.mutationDiff ? (
                             <span className="metric-label mono">
                               Δ {ev.mutationDiff}
@@ -1304,6 +1498,24 @@ export function App() {
                           : `Pruned (${prunedAgents})`}
                     </button>
                   ))}
+                  {(["all", "forge", "atelier", "oracle", "sentinel"] as const).map(
+                    (sq) => (
+                      <button
+                        key={sq}
+                        type="button"
+                        className={
+                          squadFilter === sq
+                            ? "preset-btn preset-btn--active"
+                            : "preset-btn"
+                        }
+                        onClick={() => setSquadFilter(sq)}
+                      >
+                        {sq === "all"
+                          ? "All Squads"
+                          : `${sq.charAt(0).toUpperCase()}${sq.slice(1)}`}
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
 
@@ -1346,6 +1558,24 @@ export function App() {
                               {agent.role}
                               {agent.operator ? ` · ${agent.operator}` : ""}
                             </span>
+                            <div className="axes-row mono">
+                              <span className="elo-pill">
+                                Elo {agent.elo ?? 1200}
+                              </span>
+                              <span className="axis-pill">
+                                {agent.rank ??
+                                  (agent.generation === 0
+                                    ? "Genesis Root"
+                                    : agent.wins > 0
+                                      ? "Proven Specialist"
+                                      : "Mutant Candidate")}
+                              </span>
+                              {agent.squad ? (
+                                <span className="axis-pill">
+                                  {agent.squad.toUpperCase()}
+                                </span>
+                              ) : null}
+                            </div>
                             {parentNode ? (
                               <span className="metric-label mono">
                                 Bred from #{parentNode.id} {parentNode.name}

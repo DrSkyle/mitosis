@@ -68,15 +68,15 @@ contract MitosisEscrowTest is Test {
 
         escrow.settleMission(missionId, c1, pruned, "walrus_deliverable_001");
 
-        // Gen-1 winner gets 90% (9 USDC), Gen-0 parent gets 10% (1 USDC)
-        assertEq(child1Wallet.balance, 9 ether);
-        assertEq(genesisWallet.balance, 1 ether);
+        // Gen-1 winner gets 92.5% (9.25), Genesis gets 7% parent + 0.5% root (0.75)
+        assertEq(child1Wallet.balance, 9.25 ether);
+        assertEq(genesisWallet.balance, 0.75 ether);
         assertEq(child2Wallet.balance, 0);
 
         (, , , , , , uint256 c1Wins, uint256 c1Earned, bool c1Alive) = escrow.agents(c1);
         (, , , , , , , , bool c2Alive) = escrow.agents(c2);
         assertEq(c1Wins, 1);
-        assertEq(c1Earned, 9 ether);
+        assertEq(c1Earned, 9.25 ether);
         assertTrue(c1Alive);
         assertFalse(c2Alive);
     }
@@ -104,10 +104,10 @@ contract MitosisEscrowTest is Test {
 
         escrow.settleMission(m2, gen2Winner, new uint256[](0), "deliv_2");
 
-        // 20 USDC split: 85% (17) to Gen-2 winner, 10% (2) to Gen-1 parent, 5% (1) to Gen-0 grandparent
-        assertEq(grandChildWallet.balance, 17 ether);
-        assertEq(child1Wallet.balance - child1Before, 2 ether);
-        assertEq(genesisWallet.balance - genesisBefore, 1 ether);
+        // 20 USDC split: 90% (18) to Gen-2 winner, 7% (1.4) to Gen-1 parent, 2.5% (0.5) grandparent + 0.5% (0.1) root = 0.6 to Genesis
+        assertEq(grandChildWallet.balance, 18 ether);
+        assertEq(child1Wallet.balance - child1Before, 1.4 ether);
+        assertEq(genesisWallet.balance - genesisBefore, 0.6 ether);
     }
 
     function test_CannotCreateMissionUnderPrunedAgent() public {

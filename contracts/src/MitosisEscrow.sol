@@ -9,8 +9,9 @@ pragma solidity 0.8.24;
 ///      settles USDC to the winning agent while streaming automatic royalties up the family tree.
 contract MitosisEscrow {
     uint256 public constant BPS_DENOMINATOR = 10_000;
-    uint256 public constant PARENT_ROYALTY_BPS = 1_000; // 10%
-    uint256 public constant GRANDPARENT_ROYALTY_BPS = 500; // 5%
+    uint256 public constant GENESIS_ROYALTY_BPS = 50; // 0.50% permanent root royalty at every generation
+    uint256 public constant PARENT_ROYALTY_BPS = 700; // 7.00%
+    uint256 public constant GRANDPARENT_ROYALTY_BPS = 250; // 2.50%
 
     struct Agent {
         uint256 id;
@@ -207,6 +208,7 @@ contract MitosisEscrow {
         }
 
         uint256 total = m.budget;
+        uint256 genesisRoyalty = (total * GENESIS_ROYALTY_BPS) / BPS_DENOMINATOR;
         uint256 parentRoyalty = 0;
         uint256 grandparentRoyalty = 0;
 
@@ -219,11 +221,17 @@ contract MitosisEscrow {
             }
         }
 
-        uint256 winnerPayout = total - parentRoyalty - grandparentRoyalty;
+        uint256 winnerPayout = total - genesisRoyalty - parentRoyalty - grandparentRoyalty;
 
         winner.wins += 1;
         winner.totalEarned += winnerPayout;
         _sendNativeUsdc(winner.creator, winnerPayout);
+
+        if (genesisRoyalty > 0) {
+            Agent storage genesis = agents[1];
+            genesis.totalEarned += genesisRoyalty;
+            _sendNativeUsdc(genesis.creator, genesisRoyalty);
+        }
 
         if (parentRoyalty > 0) {
             Agent storage parent = agents[parentId];

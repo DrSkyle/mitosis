@@ -62,6 +62,7 @@ interface MissionRecord {
   id: number;
   parentAgentId: number;
   domain?: string;
+  computeTier?: string;
   isPrivate?: boolean;
   decryptionKey?: string;
   modelEngine?: string;
@@ -76,6 +77,7 @@ interface MissionRecord {
   evaluations: CandidateEvaluation[];
   payouts: {
     winnerUsdc: number;
+    genesisRoyaltyUsdc?: number;
     parentRoyaltyUsdc: number;
     grandparentRoyaltyUsdc: number;
   };
@@ -391,23 +393,22 @@ export function App() {
 
       setAgents((prev) => {
         const updated = prev.map((a) => {
+          let bonus = 0;
+          if (a.id === 1 && m.payouts.genesisRoyaltyUsdc) {
+            bonus += m.payouts.genesisRoyaltyUsdc;
+          }
           if (a.id === parent.id) {
-            return {
-              ...a,
-              totalEarnedUsdc: Number(
-                (a.totalEarnedUsdc + m.payouts.parentRoyaltyUsdc).toFixed(6)
-              ),
-            };
+            bonus += m.payouts.parentRoyaltyUsdc;
           }
           if (parent.parentId !== 0 && a.id === parent.parentId) {
-            return {
-              ...a,
-              totalEarnedUsdc: Number(
-                (a.totalEarnedUsdc + m.payouts.grandparentRoyaltyUsdc).toFixed(6)
-              ),
-            };
+            bonus += m.payouts.grandparentRoyaltyUsdc;
           }
-          return a;
+          return bonus > 0
+            ? {
+                ...a,
+                totalEarnedUsdc: Number((a.totalEarnedUsdc + bonus).toFixed(6)),
+              }
+            : a;
         });
         return [...updated, ...newChildren];
       });
@@ -748,6 +749,13 @@ export function App() {
                         onChange={(e) => setBudgetUsdc(e.target.value)}
                         required
                       />
+                      <span className="metric-label mono">
+                        {Number(budgetUsdc) >= 1
+                          ? "Tier 3 · Pro Tournament (2 specialists + Judge + Red-Team Synthesis pass)"
+                          : Number(budgetUsdc) >= 0.1
+                            ? "Tier 2 · Deep Reflexion (2 specialists + Judge + Reflexion refinement pass)"
+                            : "Tier 1 · Quick Sprint (2 specialists + Judge · 1 round)"}
+                      </span>
                     </div>
 
                     <div className="field-group">

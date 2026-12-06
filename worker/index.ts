@@ -559,16 +559,57 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const winnerIdx = verdict.winnerIndex;
     const loserIdx = winnerIdx === 0 ? 1 : 0;
 
+    // 2.5. Budget-Proportional Test-Time Compute Scaling
+    let computeTier: string;
+    let finalDeliverable = outputs[winnerIdx];
+
+    if (budgetUsdc >= 1.0) {
+      computeTier = "Pro Tournament (2 Specialists + Judge + Red-Team Synthesis Pass)";
+      try {
+        const synthesis = await runRealLlm(
+          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, exhaustive final Markdown report.`,
+          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Answer:\n${outputs[winnerIdx]}\n\nRival Specialist Answer:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
+          env,
+          byok
+        );
+        finalDeliverable = synthesis.text;
+      } catch {
+        // Keep Round-1 winner output if refinement pass fails
+      }
+    } else if (budgetUsdc >= 0.1) {
+      computeTier = "Deep Reflexion (2 Specialists + Judge + Reflexion Refinement Pass)";
+      try {
+        const refined = await runRealLlm(
+          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean Markdown.`,
+          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
+          env,
+          byok
+        );
+        finalDeliverable = refined.text;
+      } catch {
+        // Keep Round-1 winner output if refinement pass fails
+      }
+    } else {
+      computeTier = "Quick Sprint (2 Specialists + Judge · 1 Round)";
+    }
+
     spawnedChildren[loserIdx].alive = false;
     spawnedChildren[winnerIdx].wins = 1;
     spawnedChildren[winnerIdx].lastCritique = verdict.nextGenGradient;
 
-    const parentRoyaltyUsdc = Number((budgetUsdc * 0.1).toFixed(6));
+    // Permanent 0.50% Genesis-0 root royalty + 7.0% parent + 2.5% grandparent
+    const genesisRoyaltyUsdc = Number((budgetUsdc * 0.005).toFixed(6));
+    const parentRoyaltyUsdc = Number((budgetUsdc * 0.07).toFixed(6));
     const grandparentRoyaltyUsdc = body.hasGrandparent
-      ? Number((budgetUsdc * 0.05).toFixed(6))
+      ? Number((budgetUsdc * 0.025).toFixed(6))
       : 0;
     const winnerUsdc = Number(
-      (budgetUsdc - parentRoyaltyUsdc - grandparentRoyaltyUsdc).toFixed(6)
+      (
+        budgetUsdc -
+        genesisRoyaltyUsdc -
+        parentRoyaltyUsdc -
+        grandparentRoyaltyUsdc
+      ).toFixed(6)
     );
     spawnedChildren[winnerIdx].totalEarnedUsdc = winnerUsdc;
 
@@ -582,7 +623,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         score: verdict.scoreA,
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
-        fullOutput: outputs[0],
+        fullOutput: winnerIdx === 0 ? finalDeliverable : outputs[0],
       },
       {
         agentId: spawnedChildren[1].id,
@@ -593,12 +634,12 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         score: verdict.scoreB,
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,
-        fullOutput: outputs[1],
+        fullOutput: winnerIdx === 1 ? finalDeliverable : outputs[1],
       },
     ];
 
     // 3. Encrypt deliverable with AES-256-GCM before publishing to Walrus (private by default)
-    const deliverableMarkdown = outputs[winnerIdx];
+    const deliverableMarkdown = finalDeliverable;
     const sealedDeliverable = isPrivate
       ? await encryptForWalrus(deliverableMarkdown)
       : null;
@@ -615,11 +656,13 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
 
     return Response.json({
       modelEngine: runA.engine,
+      computeTier,
       spawnedChildren,
       mission: {
         id: missionId,
         parentAgentId: parent.id,
         domain,
+        computeTier,
         isPrivate,
         decryptionKey: sealedDeliverable?.keyBase64,
         modelEngine: runA.engine,
@@ -634,6 +677,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         evaluations,
         payouts: {
           winnerUsdc,
+          genesisRoyaltyUsdc,
           parentRoyaltyUsdc,
           grandparentRoyaltyUsdc,
         },

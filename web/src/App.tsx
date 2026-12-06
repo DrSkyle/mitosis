@@ -49,13 +49,15 @@ interface CandidateEvaluation {
   score: number;
   verdict: "winner" | "pruned";
   critique: string;
-  outputPreview: string;
+  outputPreview?: string;
+  fullOutput?: string;
 }
 
 interface MissionRecord {
   id: number;
   parentAgentId: number;
   domain?: string;
+  modelEngine?: string;
   prompt: string;
   budgetUsdc: number;
   sponsorWallet: Address;
@@ -230,6 +232,7 @@ export function App() {
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [runError, setRunError] = useState<string>("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
 
   const [inspectedBlob, setInspectedBlob] = useState<{
     blobId: string;
@@ -402,6 +405,7 @@ export function App() {
 
       setMissions((prev) => [m, ...prev]);
       setSelectedParentId(m.winningAgentId);
+      setViewingAgentId(m.winningAgentId);
     } catch (err) {
       if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
@@ -847,7 +851,12 @@ export function App() {
                       <h2 className="section-heading">
                         Result #{latestMission.id}
                       </h2>
-                      <p className="section-note">{latestMission.prompt}</p>
+                      <p className="section-note">
+                        {latestMission.prompt}
+                        {latestMission.modelEngine ? (
+                          <> · <span className="mono">{latestMission.modelEngine}</span></>
+                        ) : null}
+                      </p>
                     </div>
                     <div className="result-actions">
                       <button
@@ -857,7 +866,7 @@ export function App() {
                       >
                         {copiedId === latestMission.id
                           ? "Copied"
-                          : "Copy result"}
+                          : "Copy winner"}
                       </button>
                       <button
                         type="button"
@@ -870,29 +879,45 @@ export function App() {
                   </div>
 
                   <div className="eval-grid">
-                    {latestMission.evaluations.map((ev) => (
-                      <div
-                        key={ev.agentId}
-                        className={
-                          ev.verdict === "winner"
-                            ? "eval-box eval-box--winner"
-                            : "eval-box"
-                        }
-                      >
-                        <div className="eval-top">
-                          <strong>{ev.agentName}</strong>
-                          <span className="mono">
-                            {ev.score}/100 ({ev.verdict})
-                          </span>
-                        </div>
-                        <span className="agent-node-role">{ev.role}</span>
-                        <p className="section-note">{ev.critique}</p>
-                      </div>
-                    ))}
+                    {latestMission.evaluations.map((ev) => {
+                      const isSelected =
+                        (viewingAgentId ?? latestMission.winningAgentId) ===
+                        ev.agentId;
+                      return (
+                        <button
+                          key={ev.agentId}
+                          type="button"
+                          onClick={() => setViewingAgentId(ev.agentId)}
+                          className={
+                            isSelected
+                              ? "eval-box eval-box--winner"
+                              : "eval-box"
+                          }
+                          style={{ textAlign: "left", cursor: "pointer" }}
+                        >
+                          <div className="eval-top">
+                            <strong>{ev.agentName}</strong>
+                            <span className="mono">
+                              {ev.score}/100 ({ev.verdict})
+                            </span>
+                          </div>
+                          <span className="agent-node-role">{ev.role}</span>
+                          <p className="section-note">{ev.critique}</p>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="deliverable-card">
-                    <MarkdownView content={latestMission.deliverableMarkdown} />
+                    <MarkdownView
+                      content={
+                        latestMission.evaluations.find(
+                          (e) =>
+                            e.agentId ===
+                            (viewingAgentId ?? latestMission.winningAgentId)
+                        )?.fullOutput || latestMission.deliverableMarkdown
+                      }
+                    />
                   </div>
 
                   <div className="proof-bar mono">

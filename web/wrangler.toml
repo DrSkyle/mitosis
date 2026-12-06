@@ -1,0 +1,10 @@
+name = "mitosis"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"
+
+[vars]
+WALRUS_PUBLISHER_URL = "https://publisher.walrus-testnet.walrus.space"
+WALRUS_AGGREGATOR_URL = "https://aggregator.walrus-testnet.walrus.space"
+WALRUS_EPOCHS = "5"
+MITOSIS_ESCROW_ADDRESS = "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B"
+ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io"

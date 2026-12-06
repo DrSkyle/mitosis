@@ -36,8 +36,7 @@ export const arcTestnet = defineChain({
   },
 });
 
-export const API_URL =
-  (import.meta.env.VITE_API_URL ?? "").trim() || "http://127.0.0.1:8787";
+export const API_URL = (import.meta.env.VITE_API_URL ?? "").trim();
 
 const DEFAULT_ESCROW_ADDRESS: Address =
   "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B";
@@ -60,6 +59,20 @@ export const MITOSIS_ESCROW_ABI = [
       { name: "missionBlobId", type: "string" },
     ],
     outputs: [{ name: "missionId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "getAgentCount",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "getMissionCount",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
   },
 ] as const;
 

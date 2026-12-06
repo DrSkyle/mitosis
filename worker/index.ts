@@ -40,6 +40,7 @@ interface RunRequestBody {
   nextMissionId: number;
   prompt: string;
   mode?: "app" | "text";
+  executionMode?: "mutate" | "direct";
   squad?: SquadClade;
   activeSkills?: SkillGeneInput[];
   previousAppCode?: string;
@@ -51,6 +52,38 @@ interface RunRequestBody {
   byokApiKey?: string;
   byokBaseUrl?: string;
   byokModel?: string;
+}
+
+function computeFairCostUsdc(params: {
+  executionMode: "mutate" | "direct";
+  mode: "app" | "text";
+  totalChars: number;
+  ranReflexion: boolean;
+  ranSynthesis: boolean;
+  maxBudgetUsdc: number;
+}): { actualCostUsdc: number; refundedUsdc: number; pricingBreakdown: string } {
+  const base =
+    params.executionMode === "direct"
+      ? params.mode === "app"
+        ? 0.03
+        : 0.02
+      : params.mode === "app"
+        ? 0.07
+        : 0.05;
+  const passFee = params.ranSynthesis ? 0.08 : params.ranReflexion ? 0.04 : 0;
+  const volumeFee = Math.min(0.08, (params.totalChars / 1000) * 0.003);
+  const fairCost = Number((base + passFee + volumeFee).toFixed(4));
+  const actualCostUsdc = Number(
+    Math.min(params.maxBudgetUsdc, fairCost).toFixed(6)
+  );
+  const refundedUsdc = Number(
+    Math.max(0, params.maxBudgetUsdc - actualCostUsdc).toFixed(6)
+  );
+  const pricingBreakdown =
+    refundedUsdc > 0
+      ? `Fair-metered ${actualCostUsdc} USDC of ${params.maxBudgetUsdc} max cap (${refundedUsdc} USDC unspent)`
+      : `Capped at user max ${actualCostUsdc} USDC`;
+  return { actualCostUsdc, refundedUsdc, pricingBreakdown };
 }
 
 const SQUAD_PREFIX: Record<SquadClade, string> = {
@@ -753,6 +786,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const sponsorWallet =
       body.sponsorWallet || "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860";
     const mode: "app" | "text" = body.mode === "app" ? "app" : "text";
+    const executionMode: "mutate" | "direct" =
+      body.executionMode === "direct" ? "direct" : "mutate";
     const squad: SquadClade =
       body.squad === "forge" ||
       body.squad === "atelier" ||
@@ -772,17 +807,6 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       baseUrl: body.byokBaseUrl,
       model: body.byokModel,
     };
-
-    // 0. Real LLM Genetic Mutation (PromptBreeder + TextGrad + MAP-Elites + Skill Splicing)
-    const specs = await evolveChildGenomes(
-      parent,
-      body.prompt.trim(),
-      env,
-      byok,
-      mode,
-      squad,
-      activeSkills
-    );
     const createdAt = new Date().toISOString();
     const isPrivate = body.privateMode !== false;
 
@@ -791,6 +815,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         schema: "mitosis.mission.v1",
         missionId,
         mode,
+        executionMode,
         domain,
         parentAgentId: parent.id,
         budgetUsdc,
@@ -813,6 +838,139 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           : body.prompt.trim();
 
     const specialistMaxTokens = mode === "app" ? 4000 : 2400;
+
+    // Fast path: Direct Specialist Run (no mutation, lowest cost, zero unnecessary breeding)
+    if (executionMode === "direct") {
+      const skillsAddon =
+        activeSkills.length > 0
+          ? `\n\n[ACTIVE SKILLS]:\n${activeSkills
+              .map((s) => `- ${s.name}: ${s.content.slice(0, 600)}`)
+              .join("\n")}`
+          : "";
+      const directSystem = `${parent.systemPrompt}${skillsAddon}${
+        mode === "app" ? `\n\n${APP_OUTPUT_CONTRACT}` : ""
+      }`;
+      const [missionBlobRaw, runDirect] = await Promise.all([
+        publishToWalrus(
+          sealedMission ? sealedMission.sealedJson : rawMissionJson,
+          "application/json",
+          env
+        ),
+        runRealLlm(directSystem, specialistUserPrompt, env, byok, {
+          maxTokens: specialistMaxTokens,
+        }),
+      ]);
+      const missionBlob: StoredBlob = { ...missionBlobRaw, encrypted: isPrivate };
+      const extracted = mode === "app" ? extractHtmlApp(runDirect.text) : null;
+      const finalDeliverable = extracted ? extracted.html : runDirect.text;
+      const isTrunc = mode === "app" ? !extracted?.isComplete : runDirect.truncated;
+
+      const metering = computeFairCostUsdc({
+        executionMode: "direct",
+        mode,
+        totalChars: finalDeliverable.length,
+        ranReflexion: false,
+        ranSynthesis: false,
+        maxBudgetUsdc: budgetUsdc,
+      });
+
+      const genesisRoyaltyUsdc = Number((metering.actualCostUsdc * 0.005).toFixed(6));
+      const parentRoyaltyUsdc =
+        parent.parentId !== 0
+          ? Number((metering.actualCostUsdc * 0.07).toFixed(6))
+          : 0;
+      const winnerUsdc = Number(
+        (metering.actualCostUsdc - genesisRoyaltyUsdc - parentRoyaltyUsdc).toFixed(6)
+      );
+
+      const sealedDeliverable = isPrivate
+        ? await encryptForWalrus(finalDeliverable)
+        : null;
+      const deliverableBlobRaw = await publishToWalrus(
+        sealedDeliverable ? sealedDeliverable.sealedJson : finalDeliverable,
+        sealedDeliverable
+          ? "application/json"
+          : mode === "app"
+            ? "text/html"
+            : "text/markdown",
+        env
+      );
+      const deliverableBlob: StoredBlob = {
+        ...deliverableBlobRaw,
+        encrypted: isPrivate,
+      };
+      const score = isTrunc ? 64 : 90;
+
+      return Response.json({
+        modelEngine: runDirect.engine,
+        computeTier: "Direct Specialist Run (No Mutation · Fair-Metered)",
+        spawnedChildren: [],
+        mission: {
+          id: missionId,
+          mode,
+          executionMode,
+          squad,
+          splicedSkillIds,
+          parentAgentId: parent.id,
+          domain,
+          computeTier: "Direct Specialist Run (No Mutation · Fair-Metered)",
+          isPrivate,
+          decryptionKey: sealedDeliverable?.keyBase64,
+          modelEngine: runDirect.engine,
+          prompt: body.prompt.trim(),
+          budgetUsdc,
+          actualCostUsdc: metering.actualCostUsdc,
+          refundedUsdc: metering.refundedUsdc,
+          pricingBreakdown: metering.pricingBreakdown,
+          sponsorWallet,
+          missionBlob,
+          deliverableBlob,
+          deliverableMarkdown: finalDeliverable,
+          winningAgentId: parent.id,
+          prunedAgentIds: [],
+          evaluations: [
+            {
+              agentId: parent.id,
+              agentName: parent.name,
+              role: parent.role,
+              operator: "Direct-Specialist",
+              score,
+              axes: {
+                completeness: isTrunc ? 50 : 92,
+                craft: 90,
+                functionality: 90,
+                novelty: 86,
+              },
+              eloAfter: parentElo,
+              verdict: "winner" as const,
+              critique: isTrunc
+                ? "Direct run hit token limit before finishing."
+                : "Executed directly by chosen specialist without spawning extra mutations.",
+              fullOutput: finalDeliverable,
+            },
+          ],
+          payouts: {
+            winnerUsdc,
+            genesisRoyaltyUsdc,
+            parentRoyaltyUsdc,
+            grandparentRoyaltyUsdc: 0,
+          },
+          arcFundingTxHash: body.arcFundingTxHash,
+          createdAt,
+        },
+      });
+    }
+
+    // 0. Real LLM Genetic Mutation (PromptBreeder + TextGrad + MAP-Elites + Skill Splicing)
+    const specs = await evolveChildGenomes(
+      parent,
+      body.prompt.trim(),
+      env,
+      byok,
+      mode,
+      squad,
+      activeSkills
+    );
 
     // 1. Run BOTH evolved AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
     const [missionBlobRaw, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
@@ -1001,15 +1159,26 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       spawnedChildren[1].elo
     );
 
-    // Permanent 0.50% Genesis-0 root royalty + 7.0% parent + 2.5% grandparent
-    const genesisRoyaltyUsdc = Number((budgetUsdc * 0.005).toFixed(6));
-    const parentRoyaltyUsdc = Number((budgetUsdc * 0.07).toFixed(6));
+    // Fair-compute metering: only charge for work actually done, refund unspent budget
+    const metering = computeFairCostUsdc({
+      executionMode: "mutate",
+      mode,
+      totalChars: outputs[0].length + outputs[1].length + finalDeliverable.length,
+      ranReflexion: budgetUsdc >= 0.1 && budgetUsdc < 1.0,
+      ranSynthesis: budgetUsdc >= 1.0,
+      maxBudgetUsdc: budgetUsdc,
+    });
+    const billableUsdc = metering.actualCostUsdc;
+
+    // Permanent 0.50% Genesis-0 root royalty + 7.0% parent + 2.5% grandparent (from actualCostUsdc)
+    const genesisRoyaltyUsdc = Number((billableUsdc * 0.005).toFixed(6));
+    const parentRoyaltyUsdc = Number((billableUsdc * 0.07).toFixed(6));
     const grandparentRoyaltyUsdc = body.hasGrandparent
-      ? Number((budgetUsdc * 0.025).toFixed(6))
+      ? Number((billableUsdc * 0.025).toFixed(6))
       : 0;
     const winnerUsdc = Number(
       (
-        budgetUsdc -
+        billableUsdc -
         genesisRoyaltyUsdc -
         parentRoyaltyUsdc -
         grandparentRoyaltyUsdc
@@ -1073,6 +1242,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       mission: {
         id: missionId,
         mode,
+        executionMode,
         squad,
         splicedSkillIds,
         parentAgentId: parent.id,
@@ -1083,6 +1253,9 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         modelEngine: runA.engine,
         prompt: body.prompt.trim(),
         budgetUsdc,
+        actualCostUsdc: metering.actualCostUsdc,
+        refundedUsdc: metering.refundedUsdc,
+        pricingBreakdown: metering.pricingBreakdown,
         sponsorWallet,
         missionBlob,
         deliverableBlob,

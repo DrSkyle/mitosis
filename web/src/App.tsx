@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Address } from "viem";
 import { AppPreviewArena } from "./components/AppPreviewArena";
 import { MarkdownView } from "./components/MarkdownView";
@@ -8,6 +8,7 @@ import {
   type SkillGene,
   type SquadClade,
 } from "./components/SkillGenePool";
+import { idbGet, idbSet } from "./lib/storage";
 import {
   API_URL,
   MITOSIS_ESCROW_ABI,
@@ -82,6 +83,7 @@ interface CandidateEvaluation {
 interface MissionRecord {
   id: number;
   mode?: "app" | "text";
+  executionMode?: "mutate" | "direct";
   squad?: SquadClade;
   splicedSkillIds?: string[];
   parentAgentId: number;
@@ -92,6 +94,9 @@ interface MissionRecord {
   modelEngine?: string;
   prompt: string;
   budgetUsdc: number;
+  actualCostUsdc?: number;
+  refundedUsdc?: number;
+  pricingBreakdown?: string;
   sponsorWallet: Address;
   missionBlob: MorseStoredBlob;
   deliverableBlob: MorseStoredBlob;
@@ -342,6 +347,7 @@ export function App() {
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [missionMode, setMissionMode] = useState<"app" | "text">("app");
+  const [executionMode, setExecutionMode] = useState<"mutate" | "direct">("mutate");
   const [selectedSquad, setSelectedSquad] = useState<SquadClade>("forge");
   const [skills, setSkills] = useState<SkillGene[]>(() => loadSavedSkills());
   const [selectedParentId, setSelectedParentId] = useState<number>(1);
@@ -349,7 +355,7 @@ export function App() {
     APP_USE_CASES[0].id
   );
   const [prompt, setPrompt] = useState<string>(APP_USE_CASES[0].prompt);
-  const [budgetUsdc, setBudgetUsdc] = useState<string>("0.5");
+  const [budgetUsdc, setBudgetUsdc] = useState<string>("0.15");
   const [byokApiKey, setByokApiKey] = useState<string>("");
   const [byokModel, setByokModel] = useState<string>("gpt-4o-mini");
 
@@ -362,14 +368,23 @@ export function App() {
   const [walletBalance, setWalletBalance] = useState<string>("");
   const [walletError, setWalletError] = useState<string>("");
 
-  const [running, setRunning] = useState<boolean>(false);
+  const [activeJobs, setActiveJobs] = useState<
+    Array<{ id: string; prompt: string; mode: "app" | "text"; startedAt: number }>
+  >([]);
+  const running = activeJobs.length > 0;
   const [activeStep, setActiveStep] = useState<number>(-1);
   const [runError, setRunError] = useState<string>("");
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [copiedPromptAgentId, setCopiedPromptAgentId] = useState<number | null>(
     null
   );
+  const [activeMissionId, setActiveMissionId] = useState<number | null>(null);
   const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
+  const hydratedRef = useRef(false);
+  const nextIdsRef = useRef({
+    agentId: initial.agents.length + 1,
+    missionId: initial.missions.length + 1,
+  });
 
   const [inspectedBlob, setInspectedBlob] = useState<{
     blobId: string;
@@ -392,24 +407,96 @@ export function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
+  // Hydrate full lineage, missions (including full HTML apps), skills, and UI draft from IndexedDB
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ agents, missions })
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
+    let cancelled = false;
+    const hydrate = async () => {
+      const [savedLineage, savedSkills, savedPrefs] = await Promise.all([
+        idbGet<{ agents?: AgentNode[]; missions?: MissionRecord[] }>("lineage_v1"),
+        idbGet<SkillGene[]>("skills_v1"),
+        idbGet<{
+          missionMode?: "app" | "text";
+          executionMode?: "mutate" | "direct";
+          selectedSquad?: SquadClade;
+          selectedParentId?: number;
+          prompt?: string;
+          budgetUsdc?: string;
+          activeMissionId?: number | null;
+        }>("ui_prefs_v1"),
+      ]);
+      if (cancelled) return;
+      if (savedLineage?.agents && savedLineage.agents.length > 0) {
+        setAgents(savedLineage.agents);
+        nextIdsRef.current.agentId = Math.max(
+          nextIdsRef.current.agentId,
+          ...savedLineage.agents.map((a) => a.id + 1)
+        );
+      }
+      if (savedLineage?.missions && savedLineage.missions.length > 0) {
+        setMissions(savedLineage.missions);
+        nextIdsRef.current.missionId = Math.max(
+          nextIdsRef.current.missionId,
+          ...savedLineage.missions.map((m) => m.id + 1)
+        );
+      }
+      if (savedSkills && savedSkills.length > 0) {
+        setSkills(savedSkills);
+      }
+      if (savedPrefs) {
+        if (savedPrefs.missionMode) setMissionMode(savedPrefs.missionMode);
+        if (savedPrefs.executionMode) setExecutionMode(savedPrefs.executionMode);
+        if (savedPrefs.selectedSquad) setSelectedSquad(savedPrefs.selectedSquad);
+        if (typeof savedPrefs.selectedParentId === "number") {
+          setSelectedParentId(savedPrefs.selectedParentId);
+        }
+        if (typeof savedPrefs.prompt === "string" && savedPrefs.prompt.trim()) {
+          setPrompt(savedPrefs.prompt);
+        }
+        if (typeof savedPrefs.budgetUsdc === "string" && savedPrefs.budgetUsdc) {
+          setBudgetUsdc(savedPrefs.budgetUsdc);
+        }
+        if (typeof savedPrefs.activeMissionId === "number") {
+          setActiveMissionId(savedPrefs.activeMissionId);
+        }
+      }
+      hydratedRef.current = true;
+    };
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    void idbSet("lineage_v1", { agents, missions });
   }, [agents, missions]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(SKILLS_STORAGE_KEY, JSON.stringify(skills));
-    } catch {
-      // Ignore storage quota errors
-    }
+    if (!hydratedRef.current) return;
+    void idbSet("skills_v1", skills);
   }, [skills]);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    void idbSet("ui_prefs_v1", {
+      missionMode,
+      executionMode,
+      selectedSquad,
+      selectedParentId,
+      prompt,
+      budgetUsdc,
+      activeMissionId,
+    });
+  }, [
+    missionMode,
+    executionMode,
+    selectedSquad,
+    selectedParentId,
+    prompt,
+    budgetUsdc,
+    activeMissionId,
+  ]);
 
   const handleToggleSkill = (id: string) => {
     setSkills((prev) => {
@@ -486,27 +573,44 @@ export function App() {
     overridePrompt?: string;
     overrideParentId?: number;
     overrideMode?: "app" | "text";
+    overrideExecutionMode?: "mutate" | "direct";
     previousAppCode?: string;
   }) => {
+    if (activeJobs.length >= 2) {
+      setRunError("2 missions are already running in parallel. Wait for one to finish.");
+      return;
+    }
+
     setRunError("");
-    setRunning(true);
+    const targetParentId = options?.overrideParentId ?? selectedParentId;
+    const targetMode = options?.overrideMode ?? missionMode;
+    const targetExecMode = options?.overrideExecutionMode ?? executionMode;
+    const targetPrompt = (options?.overridePrompt ?? prompt).trim();
+
+    const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setActiveJobs((prev) => [
+      ...prev,
+      { id: jobId, prompt: targetPrompt, mode: targetMode, startedAt: Date.now() },
+    ]);
     setActiveStep(0);
 
     let stepTimer: number | undefined;
 
     try {
-      const targetParentId = options?.overrideParentId ?? selectedParentId;
-      const targetMode = options?.overrideMode ?? missionMode;
-      const targetPrompt = (options?.overridePrompt ?? prompt).trim();
-
       const parent = agents.find((a) => a.id === targetParentId && a.alive);
       if (!parent) {
-        throw new Error("Select a living parent agent to mutate.");
+        throw new Error("Select a living parent agent.");
       }
 
       const numericBudget = Number(budgetUsdc);
       if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
-        throw new Error("Enter a positive USDC budget.");
+        throw new Error("Enter a positive max USDC cap.");
+      }
+
+      const reservedMissionId = nextIdsRef.current.missionId++;
+      const reservedAgentId = nextIdsRef.current.agentId;
+      if (targetExecMode === "mutate") {
+        nextIdsRef.current.agentId += 2;
       }
 
       let arcFundingTxHash: string | undefined;
@@ -516,7 +620,7 @@ export function App() {
           walletAddress,
           1,
           numericBudget,
-          `mitosis_m_${missions.length + 1}_${Date.now()}`
+          `mitosis_m_${reservedMissionId}_${Date.now()}`
         );
       }
 
@@ -547,10 +651,11 @@ export function App() {
             lastCritique: parent.lastCritique,
           },
           hasGrandparent: parent.parentId !== 0,
-          nextAgentId: agents.length + 1,
-          nextMissionId: missions.length + 1,
+          nextAgentId: reservedAgentId,
+          nextMissionId: reservedMissionId,
           prompt: targetPrompt,
           mode: targetMode,
+          executionMode: targetExecMode,
           squad: selectedSquad,
           activeSkills: activeSkillsPayload,
           previousAppCode: options?.previousAppCode,
@@ -570,7 +675,7 @@ export function App() {
         error?: string;
       };
 
-      if (!res.ok || !payload.mission || !payload.spawnedChildren) {
+      if (!res.ok || !payload.mission || !Array.isArray(payload.spawnedChildren)) {
         throw new Error(payload.error || "Mission execution failed.");
       }
 
@@ -586,7 +691,9 @@ export function App() {
           if (a.id === 1 && m.payouts.genesisRoyaltyUsdc) {
             bonus += m.payouts.genesisRoyaltyUsdc;
           }
-          if (a.id === parent.id) {
+          if (m.executionMode === "direct" && a.id === parent.id) {
+            bonus += m.payouts.winnerUsdc;
+          } else if (a.id === parent.id) {
             bonus += m.payouts.parentRoyaltyUsdc;
           }
           if (parent.parentId !== 0 && a.id === parent.parentId) {
@@ -599,10 +706,11 @@ export function App() {
               }
             : a;
         });
-        return [...updated, ...newChildren];
+        return newChildren.length > 0 ? [...updated, ...newChildren] : updated;
       });
 
       setMissions((prev) => [m, ...prev]);
+      setActiveMissionId(m.id);
       setSelectedParentId(m.winningAgentId);
       setViewingAgentId(m.winningAgentId);
 
@@ -628,7 +736,7 @@ export function App() {
       setRunError(err instanceof Error ? err.message : "Mission failed.");
       setActiveStep(-1);
     } finally {
-      setRunning(false);
+      setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
     }
   };
 
@@ -805,7 +913,15 @@ export function App() {
 
   const selectedParent =
     agents.find((a) => a.id === selectedParentId) ?? agents[0];
-  const latestMission = missions[0] ?? null;
+  const livingAgentOptions = [...agents]
+    .filter((a) => a.alive)
+    .sort((a, b) => (b.elo ?? 1200) - (a.elo ?? 1200) || b.generation - a.generation);
+  const latestMission =
+    (activeMissionId !== null
+      ? missions.find((m) => m.id === activeMissionId)
+      : null) ??
+    missions[0] ??
+    null;
 
   const filteredAgents = agents.filter((a) => {
     if (lineageFilter === "alive" && !a.alive) return false;
@@ -820,7 +936,10 @@ export function App() {
     new Set(filteredAgents.map((a) => a.generation))
   ).sort((a, b) => a - b);
 
-  const totalUsdcSettled = missions.reduce((sum, m) => sum + m.budgetUsdc, 0);
+  const totalUsdcSettled = missions.reduce(
+    (sum, m) => sum + (m.actualCostUsdc ?? m.budgetUsdc),
+    0
+  );
   const walrusBlobCount = agents.length + missions.length * 2;
   const livingAgents = agents.filter((a) => a.alive).length;
   const prunedAgents = agents.filter((a) => !a.alive).length;
@@ -1141,12 +1260,12 @@ export function App() {
                   <div className="form-split">
                     <div className="field-group">
                       <label htmlFor="mission-budget" className="field-label">
-                        Winner bounty (Arc Testnet USDC)
+                        Max budget cap (USDC · unused refunded)
                       </label>
                       <input
                         id="mission-budget"
                         type="number"
-                        min="0.001"
+                        min="0.01"
                         step="any"
                         className="field-input mono"
                         value={budgetUsdc}
@@ -1154,22 +1273,56 @@ export function App() {
                         required
                       />
                       <span className="metric-label mono">
-                        {Number(budgetUsdc) >= 1
-                          ? "Tier 3 · Pro Tournament (2 specialists + Judge + Red-Team Synthesis pass)"
-                          : Number(budgetUsdc) >= 0.1
-                            ? "Tier 2 · Deep Reflexion (2 specialists + Judge + Reflexion refinement pass)"
-                            : "Tier 1 · Quick Sprint (2 specialists + Judge · 1 round)"}
+                        {executionMode === "direct"
+                          ? "Fair estimate: ~$0.03–$0.05 USDC · Direct run (no mutation). Any excess cap is unspent."
+                          : Number(budgetUsdc) >= 1
+                            ? "Tier 3 · Pro Tournament (est. ~$0.18–$0.25 USDC charged; excess cap refunded)"
+                            : Number(budgetUsdc) >= 0.1
+                              ? "Tier 2 · Deep Reflexion (est. ~$0.10–$0.16 USDC charged; excess cap refunded)"
+                              : "Tier 1 · Quick Sprint (2 specialists + Judge · capped at your max)"}
                       </span>
                     </div>
 
                     <div className="field-group">
-                      <span className="field-label">Parent agent to mutate</span>
-                      <input
-                        type="text"
-                        readOnly
+                      <label htmlFor="parent-agent-select" className="field-label">
+                        Choose agent ({livingAgentOptions.length} living)
+                      </label>
+                      <select
+                        id="parent-agent-select"
                         className="field-input mono"
-                        value={`#${selectedParent.id} ${selectedParent.name} (Gen ${selectedParent.generation})`}
-                      />
+                        value={selectedParent.id}
+                        onChange={(e) => setSelectedParentId(Number(e.target.value))}
+                      >
+                        {livingAgentOptions.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            #{a.id} {a.name} (Gen {a.generation} · Elo {a.elo ?? 1200})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="preset-row" style={{ marginTop: "4px" }}>
+                        <button
+                          type="button"
+                          className={
+                            executionMode === "mutate"
+                              ? "preset-btn preset-btn--active"
+                              : "preset-btn"
+                          }
+                          onClick={() => setExecutionMode("mutate")}
+                        >
+                          Mutate &amp; Compete (2 children)
+                        </button>
+                        <button
+                          type="button"
+                          className={
+                            executionMode === "direct"
+                              ? "preset-btn preset-btn--active"
+                              : "preset-btn"
+                          }
+                          onClick={() => setExecutionMode("direct")}
+                        >
+                          Direct Run (no mutation)
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1206,14 +1359,23 @@ export function App() {
                     <button
                       type="submit"
                       className="btn btn-primary"
-                      disabled={running}
+                      disabled={activeJobs.length >= 2}
                     >
-                      {running
-                        ? "Running competition…"
-                        : walletAddress
-                          ? "Fund USDC & spawn specialists"
-                          : "Spawn specialists now"}
+                      {activeJobs.length >= 2
+                        ? "2 missions running…"
+                        : activeJobs.length === 1
+                          ? "Run 2nd mission in parallel"
+                          : executionMode === "direct"
+                            ? `Run ${selectedParent.name} directly`
+                            : walletAddress
+                              ? "Fund cap & spawn specialists"
+                              : "Spawn specialists now"}
                     </button>
+                    {activeJobs.length > 0 ? (
+                      <span className="metric-label mono" role="status">
+                        Running {activeJobs.length} job{activeJobs.length > 1 ? "s" : ""} in background · saved locally via IndexedDB
+                      </span>
+                    ) : null}
                     {runError ? (
                       <span
                         className="status-line status-line--error"
@@ -1271,6 +1433,33 @@ export function App() {
                   </div>
                 </aside>
               </div>
+
+              {missions.length > 1 ? (
+                <div className="preset-row" style={{ marginTop: "var(--space-lg)" }}>
+                  <span className="metric-label mono" style={{ alignSelf: "center" }}>
+                    Saved missions ({missions.length}):
+                  </span>
+                  {missions.slice(0, 12).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={
+                        latestMission?.id === m.id
+                          ? "preset-btn preset-btn--active"
+                          : "preset-btn"
+                      }
+                      onClick={() => {
+                        setActiveMissionId(m.id);
+                        setViewingAgentId(m.winningAgentId);
+                      }}
+                    >
+                      #{m.id} {m.mode === "app" ? "App" : "Brief"} ·{" "}
+                      {m.prompt.slice(0, 26)}
+                      {m.prompt.length > 26 ? "…" : ""}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
 
               {latestMission ? (
                 <div className="latest-result">
@@ -1435,11 +1624,16 @@ export function App() {
 
                   <div className="proof-bar mono">
                     <span>
-                      Payout: Winner {latestMission.payouts.winnerUsdc} USDC /
-                      Parent {latestMission.payouts.parentRoyaltyUsdc} USDC
+                      Charged: {latestMission.actualCostUsdc ?? latestMission.budgetUsdc} USDC
+                      {latestMission.refundedUsdc && latestMission.refundedUsdc > 0
+                        ? ` (${latestMission.refundedUsdc} USDC unspent/refunded)`
+                        : ""}{" "}
+                      · Winner {latestMission.payouts.winnerUsdc} / Parent{" "}
+                      {latestMission.payouts.parentRoyaltyUsdc}
                       {latestMission.payouts.grandparentRoyaltyUsdc > 0
-                        ? ` / Grandparent ${latestMission.payouts.grandparentRoyaltyUsdc} USDC`
-                        : ""}
+                        ? ` / Grandparent ${latestMission.payouts.grandparentRoyaltyUsdc}`
+                        : ""}{" "}
+                      USDC
                     </span>
                     <button
                       type="button"

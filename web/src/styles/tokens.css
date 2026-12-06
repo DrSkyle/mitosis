@@ -1,0 +1,49 @@
+:root {
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 2rem;
+  --text-display: clamp(2.75rem, 5vw + 1rem, 4.75rem);
+  --text-section: clamp(2rem, 2.5vw + 0.75rem, 2.85rem);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+
+  --container: 1360px;
+  --gutter: 56px;
+
+  --color-paper: oklch(97.8% 0.005 162);
+  --color-paper-2: oklch(94.8% 0.008 162);
+  --color-paper-3: oklch(91.4% 0.010 162);
+  --color-ink: oklch(17% 0.011 162);
+  --color-ink-2: oklch(34% 0.011 162);
+  --color-muted: oklch(46% 0.011 162);
+  --color-rule: oklch(85.5% 0.010 162);
+  --color-accent: oklch(42% 0.12 162);
+  --color-accent-hover: oklch(36% 0.13 162);
+  --color-accent-ink: oklch(98% 0.005 162);
+  --color-focus: oklch(42% 0.16 162);
+  --color-pruned: oklch(50% 0.15 24);
+
+  --font-display: "Rethink Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
+
+  --radius-card: 6px;
+  --rule-hair: 1px;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+}

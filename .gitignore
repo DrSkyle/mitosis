@@ -1,0 +1,15 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+
+# Secrets
+.env
+.env.local
+contracts/.env
+server/.env
+web/.env
+
+.DS_Store

@@ -1194,6 +1194,76 @@ button, input, textarea {
   line-height: 1.4;
 }
 
+/* Stage 1 Runtime Health Strip & DynamicRubric Binary Diff */
+.health-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  padding: 6px var(--space-md);
+  font-size: 0.72rem;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+
+.health-strip--ok {
+  background: oklch(95% 0.025 155);
+  color: oklch(34% 0.11 155);
+}
+
+.health-strip--warn {
+  background: oklch(95% 0.04 30);
+  color: oklch(44% 0.15 24);
+}
+
+.rubric-diff-box {
+  padding: var(--space-md);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.rubric-diff-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+}
+
+.rubric-diff-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.75rem;
+}
+
+.rubric-diff-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-md);
+  align-items: center;
+  padding: 6px 8px;
+  background: var(--color-paper-2);
+  border-radius: 4px;
+}
+
+.rubric-criterion {
+  color: var(--color-ink);
+}
+
+.rubric-pass {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.rubric-fail {
+  color: var(--color-pruned);
+  font-weight: 600;
+}
+
 /* Footer */
 .site-footer {
   border-top: var(--rule-hair) solid var(--color-rule);

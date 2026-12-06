@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { Address } from "viem";
-import { AppPreviewArena } from "./components/AppPreviewArena";
+import {
+  AppPreviewArena,
+  type DynamicRubricItem,
+  type StaticAppAudit,
+} from "./components/AppPreviewArena";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -73,6 +77,7 @@ interface CandidateEvaluation {
   mutationDiff?: string;
   score: number;
   axes?: QualityAxes;
+  audit?: StaticAppAudit;
   eloAfter?: number;
   verdict: "winner" | "pruned";
   critique: string;
@@ -103,6 +108,8 @@ interface MissionRecord {
   deliverableMarkdown: string;
   winningAgentId: number;
   prunedAgentIds: number[];
+  judgeConsensus?: string;
+  rubricChecks?: DynamicRubricItem[];
   evaluations: CandidateEvaluation[];
   payouts: {
     winnerUsdc: number;
@@ -1566,6 +1573,8 @@ export function App() {
                             (a) => a.id === latestMission.winningAgentId
                           )?.generation ?? 1
                         }
+                        judgeConsensus={latestMission.judgeConsensus}
+                        rubricChecks={latestMission.rubricChecks}
                         running={running}
                         onSelectAgent={(id) => setViewingAgentId(id)}
                         onOverrideWinner={(id) =>

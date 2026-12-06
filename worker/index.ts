@@ -629,6 +629,24 @@ interface QualityAxes {
   novelty: number;
 }
 
+interface DynamicRubricItem {
+  criterion: string;
+  passA: boolean;
+  passB: boolean;
+  weight: number;
+}
+
+interface StaticAppAudit {
+  isComplete: boolean;
+  controlCount: number;
+  listenerCount: number;
+  hasSvg: boolean;
+  hasCssVars: boolean;
+  slopScore: number;
+  slopFlags: string[];
+  deterministicScore: number;
+}
+
 interface JudgeVerdict {
   winnerIndex: 0 | 1;
   scoreA: number;
@@ -638,11 +656,128 @@ interface JudgeVerdict {
   critiqueA: string;
   critiqueB: string;
   nextGenGradient: string;
+  judgeConsensus: string;
+  rubricChecks: DynamicRubricItem[];
+  auditA?: StaticAppAudit;
+  auditB?: StaticAppAudit;
+}
+
+function auditAppCode(html: string): StaticAppAudit {
+  const isComplete =
+    /<html[\s>]/i.test(html) &&
+    /<\/html>/i.test(html) &&
+    /<body[\s>]/i.test(html) &&
+    /<\/body>/i.test(html);
+  const controlCount = (
+    html.match(/<(button|input|select|textarea)\b/gi) || []
+  ).length;
+  const listenerCount = (
+    html.match(/addEventListener\s*\(|\bon(click|change|input|submit|keydown)\s*=/gi) ||
+    []
+  ).length;
+  const hasScript = /<script[\s>][\s\S]*?<\/script>/i.test(html);
+  const hasSvg = /<svg[\s>]/i.test(html);
+  const hasCssVars = /:root\s*\{[\s\S]*?--[a-z0-9-]+/i.test(html);
+
+  const slopFlags: string[] = [];
+  let slopScore = 0;
+
+  if (!isComplete) {
+    slopFlags.push("truncated-html");
+    slopScore += 40;
+  }
+  if (!hasScript) {
+    slopFlags.push("no-script");
+    slopScore += 30;
+  }
+  if (controlCount < 2) {
+    slopFlags.push("missing-controls");
+    slopScore += 25;
+  }
+  if (listenerCount < 1) {
+    slopFlags.push("static-facade");
+    slopScore += 25;
+  }
+  if (/\b(Task\s*1[\s\S]{0,80}Task\s*2|Lorem\s+ipsum|TODO|FIXME|Welcome back, Sarah)\b/i.test(html)) {
+    slopFlags.push("dummy-placeholders");
+    slopScore += 18;
+  }
+  if (/linear-gradient\([^)]*(#6366f1|#8b5cf6|#a855f7|indigo|purple)[^)]*(cyan|#06b6d4|#ec4899|pink)/i.test(html)) {
+    slopFlags.push("purple-slop-gradient");
+    slopScore += 15;
+  }
+  if (/\b(alert|prompt|confirm)\s*\(/i.test(html)) {
+    slopFlags.push("blocking-dialog");
+    slopScore += 10;
+  }
+
+  slopScore = Math.min(100, slopScore);
+  let deterministicScore = 82 - slopScore;
+  if (hasCssVars) deterministicScore += 6;
+  if (hasSvg) deterministicScore += 6;
+  if (controlCount >= 4 && listenerCount >= 3) deterministicScore += 6;
+  deterministicScore = Math.max(15, Math.min(98, deterministicScore));
+
+  return {
+    isComplete,
+    controlCount,
+    listenerCount,
+    hasSvg,
+    hasCssVars,
+    slopScore,
+    slopFlags,
+    deterministicScore,
+  };
 }
 
 function clampAxis(val: unknown, fallback: number): number {
   const n = Number(val);
   return Number.isFinite(n) ? Math.max(30, Math.min(99, Math.round(n))) : fallback;
+}
+
+interface RawPairwisePass {
+  winner?: "first" | "second" | "tie";
+  scoreFirst?: number;
+  scoreSecond?: number;
+  axesFirst?: Partial<QualityAxes>;
+  axesSecond?: Partial<QualityAxes>;
+  critiqueFirst?: string;
+  critiqueSecond?: string;
+  nextGenGradient?: string;
+  checks?: Array<{
+    criterion?: string;
+    passFirst?: boolean;
+    passSecond?: boolean;
+    weight?: number;
+  }>;
+}
+
+async function runSinglePairwiseJudge(
+  judgeSystem: string,
+  missionPrompt: string,
+  firstLabel: string,
+  firstOutput: string,
+  firstMeta: string,
+  secondLabel: string,
+  secondOutput: string,
+  secondMeta: string,
+  env: Env,
+  byok: { apiKey?: string; baseUrl?: string; model?: string } | undefined,
+  preferCoder: boolean
+): Promise<RawPairwisePass | null> {
+  const judgeUser = `User Request:\n${missionPrompt}\n\n--- FIRST CANDIDATE (${firstLabel}) [${firstMeta}] ---\n${firstOutput.slice(0, 11000)}\n\n--- SECOND CANDIDATE (${secondLabel}) [${secondMeta}] ---\n${secondOutput.slice(0, 11000)}`;
+  try {
+    const { text } = await runRealLlm(judgeSystem, judgeUser, env, byok, {
+      maxTokens: 1100,
+      temperature: 0.15,
+      preferCoder,
+    });
+    const match = text.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    return JSON.parse(match[0]) as RawPairwisePass;
+  } catch {
+    return null;
+  }
 }
 
 async function judgeCompetingOutputs(
@@ -656,146 +791,257 @@ async function judgeCompetingOutputs(
   truncatedFlags?: [boolean, boolean],
   mode: "app" | "text" = "text"
 ): Promise<JudgeVerdict> {
-  const isTruncA = truncatedFlags?.[0] ?? isLikelyTruncated(outputA);
-  const isTruncB = truncatedFlags?.[1] ?? isLikelyTruncated(outputB);
+  const auditA = mode === "app" ? auditAppCode(outputA) : undefined;
+  const auditB = mode === "app" ? auditAppCode(outputB) : undefined;
+  const isTruncA = truncatedFlags?.[0] ?? (auditA ? !auditA.isComplete : isLikelyTruncated(outputA));
+  const isTruncB = truncatedFlags?.[1] ?? (auditB ? !auditB.isComplete : isLikelyTruncated(outputB));
 
   const judgeSystem =
     mode === "app"
-      ? 'You are an impartial, strict frontend product & craft judge (MAP-Elites / TextGrad rubric). Score two competing single-file HTML/CSS/JS web apps 1-100 across 4 axes: completeness (valid closed HTML/JS, zero truncation, zero TODO stubs), craft (human-grade typography, visual restraint, zero AI-slop clichés), functionality (real working interactive state solving the prompt), and novelty (thoughtful UX touches). CRITICAL RULE: An app that is truncated, missing </html>, or broken MUST be heavily penalized (score <= 62) and MUST NOT beat a complete runnable app. Also produce a 1-sentence textual gradient ("nextGenGradient") telling Gen+1 how to become even more human-crafted and useful. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "axesA":{"completeness":n,"craft":n,"functionality":n,"novelty":n}, "axesB":{"completeness":n,"craft":n,"functionality":n,"novelty":n}, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.'
-      : 'You are an impartial, strict evolutionary judge (MAP-Elites / TextGrad rubric). Score two specialist responses 1-100 across 4 axes: completeness (finished cleanly without cutting off), craft (human clarity, zero generic fluff), functionality (concrete actionable depth), and novelty (non-obvious insight). CRITICAL RULE: A truncated response MUST be heavily penalized (score <= 62) and MUST NOT beat a complete response. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "axesA":{"completeness":n,"craft":n,"functionality":n,"novelty":n}, "axesB":{"completeness":n,"craft":n,"functionality":n,"novelty":n}, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
+      ? 'You are a strict DynamicRubric frontend evaluator. Inspect BOTH competing HTML5 apps plus their deterministic telemetry. Synthesize 5 concrete binary (Pass/Fail) discriminating checklist items targeting exact functional/UX/craft differences (e.g. "Has working Start/Pause/Reset controls", "Supports adding & deleting custom items rather than static Task 1/2/3", "Clean modern CSS styling & alignment", "Complete valid HTML/JS with zero truncation"). Heavily penalize truncated apps, missing primary buttons, dummy placeholders, or 1998 unstyled HTML (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete upgrade instruction for Gen+1"}.'
+      : 'You are a strict DynamicRubric evaluator. Inspect BOTH responses and synthesize 5 binary (Pass/Fail) discriminating checks targeting exact differences in completeness, specificity, depth, and real-world usefulness. Heavily penalize truncated or incomplete responses (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete improvement instruction for Gen+1"}.';
 
-  const statusA = isTruncA ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
-  const statusB = isTruncB ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
-  const judgeUser = `User Request:\n${missionPrompt}\n\n--- RESPONSE 0 (${nameA}) [STATUS: ${statusA}] ---\n${outputA.slice(0, 12000)}\n\n--- RESPONSE 1 (${nameB}) [STATUS: ${statusB}] ---\n${outputB.slice(0, 12000)}`;
+  const metaA = auditA
+    ? `${isTruncA ? "TRUNCATED" : "COMPLETE"} · controls=${auditA.controlCount} · listeners=${auditA.listenerCount} · cssVars=${auditA.hasCssVars} · svg=${auditA.hasSvg} · slopScore=${auditA.slopScore}${auditA.slopFlags.length ? ` (${auditA.slopFlags.join(",")})` : ""}`
+    : isTruncA
+      ? "TRUNCATED / CUT OFF"
+      : "COMPLETE";
+  const metaB = auditB
+    ? `${isTruncB ? "TRUNCATED" : "COMPLETE"} · controls=${auditB.controlCount} · listeners=${auditB.listenerCount} · cssVars=${auditB.hasCssVars} · svg=${auditB.hasSvg} · slopScore=${auditB.slopScore}${auditB.slopFlags.length ? ` (${auditB.slopFlags.join(",")})` : ""}`
+    : isTruncB
+      ? "TRUNCATED / CUT OFF"
+      : "COMPLETE";
 
-  const applyCompletenessGuard = (v: JudgeVerdict): JudgeVerdict => {
-    let {
-      winnerIndex,
-      scoreA,
-      scoreB,
-      axesA,
-      axesB,
-      critiqueA,
-      critiqueB,
-      nextGenGradient,
-    } = v;
-    if (isTruncA && !isTruncB) {
-      scoreA = Math.min(scoreA, 62);
-      axesA = { ...axesA, completeness: Math.min(axesA.completeness, 45) };
-      scoreB = Math.max(scoreB, scoreA + 10);
-      winnerIndex = 1;
-      if (!/truncat|cut off|incomplete/i.test(critiqueA)) {
-        critiqueA = `Cut off before finishing cleanly. ${critiqueA}`;
-      }
-    } else if (isTruncB && !isTruncA) {
-      scoreB = Math.min(scoreB, 62);
-      axesB = { ...axesB, completeness: Math.min(axesB.completeness, 45) };
-      scoreA = Math.max(scoreA, scoreB + 10);
-      winnerIndex = 0;
-      if (!/truncat|cut off|incomplete/i.test(critiqueB)) {
-        critiqueB = `Cut off before finishing cleanly. ${critiqueB}`;
+  // Position-Swapped Disjoint-Family PoLL:
+  // Pass 1 (Llama 3.3 70B): A vs B
+  // Pass 2 (Qwen 2.5 Coder 32B): B vs A (swapped!)
+  const [passAB, passBA] = await Promise.all([
+    runSinglePairwiseJudge(
+      judgeSystem,
+      missionPrompt,
+      nameA,
+      outputA,
+      metaA,
+      nameB,
+      outputB,
+      metaB,
+      env,
+      byok,
+      false
+    ),
+    runSinglePairwiseJudge(
+      judgeSystem,
+      missionPrompt,
+      nameB,
+      outputB,
+      metaB,
+      nameA,
+      outputA,
+      metaA,
+      env,
+      byok,
+      true
+    ),
+  ]);
+
+  // Normalize Pass 1 (A=first, B=second) and Pass 2 (B=first, A=second) into A/B space
+  const voteAB: 0 | 1 | -1 =
+    passAB?.winner === "first" ? 0 : passAB?.winner === "second" ? 1 : -1;
+  const voteBA: 0 | 1 | -1 =
+    passBA?.winner === "first" ? 1 : passBA?.winner === "second" ? 0 : -1;
+
+  const rubricChecks: DynamicRubricItem[] = [];
+  if (Array.isArray(passAB?.checks)) {
+    for (const c of passAB.checks.slice(0, 5)) {
+      if (c?.criterion) {
+        rubricChecks.push({
+          criterion: String(c.criterion).slice(0, 120),
+          passA: Boolean(c.passFirst),
+          passB: Boolean(c.passSecond),
+          weight: Math.max(1, Math.min(3, Number(c.weight) || 1)),
+        });
       }
     }
-    return {
-      winnerIndex,
-      scoreA,
-      scoreB,
-      axesA,
-      axesB,
-      critiqueA,
-      critiqueB,
-      nextGenGradient,
-    };
-  };
-
-  try {
-    const { text } = await runRealLlm(judgeSystem, judgeUser, env, byok, {
-      maxTokens: 900,
-      temperature: 0.2,
-    });
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      const parsed = JSON.parse(jsonMatch[0]) as Partial<JudgeVerdict>;
-      const scoreA = Math.max(40, Math.min(99, Number(parsed.scoreA) || 84));
-      const scoreB = Math.max(40, Math.min(99, Number(parsed.scoreB) || 86));
-      const winnerIndex: 0 | 1 =
-        parsed.winnerIndex === 0 || parsed.winnerIndex === 1
-          ? parsed.winnerIndex
-          : scoreA >= scoreB
-            ? 0
-            : 1;
-      const axesA: QualityAxes = {
-        completeness: clampAxis(parsed.axesA?.completeness, isTruncA ? 45 : scoreA),
-        craft: clampAxis(parsed.axesA?.craft, scoreA),
-        functionality: clampAxis(parsed.axesA?.functionality, scoreA),
-        novelty: clampAxis(parsed.axesA?.novelty, Math.max(60, scoreA - 3)),
-      };
-      const axesB: QualityAxes = {
-        completeness: clampAxis(parsed.axesB?.completeness, isTruncB ? 45 : scoreB),
-        craft: clampAxis(parsed.axesB?.craft, scoreB),
-        functionality: clampAxis(parsed.axesB?.functionality, scoreB),
-        novelty: clampAxis(parsed.axesB?.novelty, Math.max(60, scoreB - 2)),
-      };
-      return applyCompletenessGuard({
-        winnerIndex,
-        scoreA,
-        scoreB,
-        axesA,
-        axesB,
-        critiqueA:
-          parsed.critiqueA || "Strong structured craft with clear execution.",
-        critiqueB:
-          parsed.critiqueB || "Sharp alternative angle with solid usability.",
-        nextGenGradient:
-          parsed.nextGenGradient ||
-          "Elevate human editorial craft, tighten interactive polish, and remove any generic boilerplate.",
-      });
+  } else if (Array.isArray(passBA?.checks)) {
+    for (const c of passBA.checks.slice(0, 5)) {
+      if (c?.criterion) {
+        rubricChecks.push({
+          criterion: String(c.criterion).slice(0, 120),
+          passA: Boolean(c.passSecond),
+          passB: Boolean(c.passFirst),
+          weight: Math.max(1, Math.min(3, Number(c.weight) || 1)),
+        });
+      }
     }
-  } catch {
-    // Fallback scoring if judge JSON parse fails
   }
 
-  const winnerIndex: 0 | 1 =
-    isTruncA !== isTruncB
-      ? isTruncA
-        ? 1
-        : 0
-      : outputA.length >= outputB.length
-        ? 0
-        : 1;
-  const scoreA = winnerIndex === 0 ? 89 : isTruncA ? 58 : 82;
-  const scoreB = winnerIndex === 1 ? 89 : isTruncB ? 58 : 82;
-  return applyCompletenessGuard({
+  // Weighted checklist scores if available
+  const totalWeight = rubricChecks.reduce((s, c) => s + c.weight, 0);
+  const checkScoreA =
+    totalWeight > 0
+      ? Math.round(
+          (rubricChecks.reduce((s, c) => s + (c.passA ? c.weight : 0), 0) /
+            totalWeight) *
+            100
+        )
+      : null;
+  const checkScoreB =
+    totalWeight > 0
+      ? Math.round(
+          (rubricChecks.reduce((s, c) => s + (c.passB ? c.weight : 0), 0) /
+            totalWeight) *
+            100
+        )
+      : null;
+
+  const rawScoresA = [
+    passAB?.scoreFirst,
+    passBA?.scoreSecond,
+    checkScoreA,
+    auditA?.deterministicScore,
+  ].filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+  const rawScoresB = [
+    passAB?.scoreSecond,
+    passBA?.scoreFirst,
+    checkScoreB,
+    auditB?.deterministicScore,
+  ].filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+
+  let scoreA =
+    rawScoresA.length > 0
+      ? Math.max(
+          25,
+          Math.min(
+            99,
+            Math.round(rawScoresA.reduce((a, b) => a + b, 0) / rawScoresA.length)
+          )
+        )
+      : isTruncA
+        ? 45
+        : 80;
+  let scoreB =
+    rawScoresB.length > 0
+      ? Math.max(
+          25,
+          Math.min(
+            99,
+            Math.round(rawScoresB.reduce((a, b) => a + b, 0) / rawScoresB.length)
+          )
+        )
+      : isTruncB
+        ? 45
+        : 80;
+
+  let winnerIndex: 0 | 1;
+  let judgeConsensus: string;
+
+  if (voteAB !== -1 && voteAB === voteBA) {
+    winnerIndex = voteAB;
+    judgeConsensus = "Unanimous PoLL (A/B + B/A swapped · 2 disjoint families)";
+  } else if (voteAB !== -1 && voteBA === -1) {
+    winnerIndex = voteAB;
+    judgeConsensus = "Single-panel verdict + Deterministic Audit";
+  } else if (voteBA !== -1 && voteAB === -1) {
+    winnerIndex = voteBA;
+    judgeConsensus = "Swapped-panel verdict + Deterministic Audit";
+  } else {
+    // Disagreement or tie -> neutralize position bias using combined checklist + deterministic audit
+    const tieScoreA =
+      scoreA + (auditA ? auditA.deterministicScore * 0.35 : 0);
+    const tieScoreB =
+      scoreB + (auditB ? auditB.deterministicScore * 0.35 : 0);
+    winnerIndex = tieScoreA >= tieScoreB ? 0 : 1;
+    judgeConsensus =
+      voteAB !== -1 && voteBA !== -1
+        ? "Position-bias split neutralized via DynamicRubric + Static Audit"
+        : "Deterministic Audit + Checklist fallback";
+  }
+
+  let axesA: QualityAxes = {
+    completeness: clampAxis(
+      passAB?.axesFirst?.completeness ?? passBA?.axesSecond?.completeness,
+      isTruncA ? 40 : scoreA
+    ),
+    craft: clampAxis(
+      passAB?.axesFirst?.craft ?? passBA?.axesSecond?.craft,
+      auditA ? Math.max(35, 95 - auditA.slopScore) : scoreA
+    ),
+    functionality: clampAxis(
+      passAB?.axesFirst?.functionality ?? passBA?.axesSecond?.functionality,
+      scoreA
+    ),
+    novelty: clampAxis(
+      passAB?.axesFirst?.novelty ?? passBA?.axesSecond?.novelty,
+      Math.max(50, scoreA - 3)
+    ),
+  };
+  let axesB: QualityAxes = {
+    completeness: clampAxis(
+      passAB?.axesSecond?.completeness ?? passBA?.axesFirst?.completeness,
+      isTruncB ? 40 : scoreB
+    ),
+    craft: clampAxis(
+      passAB?.axesSecond?.craft ?? passBA?.axesFirst?.craft,
+      auditB ? Math.max(35, 95 - auditB.slopScore) : scoreB
+    ),
+    functionality: clampAxis(
+      passAB?.axesSecond?.functionality ?? passBA?.axesFirst?.functionality,
+      scoreB
+    ),
+    novelty: clampAxis(
+      passAB?.axesSecond?.novelty ?? passBA?.axesFirst?.novelty,
+      Math.max(50, scoreB - 3)
+    ),
+  };
+
+  let critiqueA =
+    passAB?.critiqueFirst ||
+    passBA?.critiqueSecond ||
+    "Evaluated via DynamicRubric + deterministic audit.";
+  let critiqueB =
+    passAB?.critiqueSecond ||
+    passBA?.critiqueFirst ||
+    "Evaluated via DynamicRubric + deterministic audit.";
+  const nextGenGradient =
+    passAB?.nextGenGradient ||
+    passBA?.nextGenGradient ||
+    "Eliminate any remaining placeholder elements, elevate typography & spacing, and verify every interactive control.";
+
+  // Stage 1 Hard Guard: broken/truncated/control-less candidate can NEVER beat a clean candidate
+  const fatalA = isTruncA || Boolean(auditA && (auditA.controlCount < 2 || auditA.listenerCount < 1));
+  const fatalB = isTruncB || Boolean(auditB && (auditB.controlCount < 2 || auditB.listenerCount < 1));
+  if (fatalA && !fatalB) {
+    scoreA = Math.min(scoreA, 52);
+    axesA = { ...axesA, completeness: Math.min(axesA.completeness, 45) };
+    scoreB = Math.max(scoreB, scoreA + 12);
+    winnerIndex = 1;
+    critiqueA = `Failed Stage 1 gate (${auditA?.slopFlags.join(", ") || "truncated"}). ${critiqueA}`;
+  } else if (fatalB && !fatalA) {
+    scoreB = Math.min(scoreB, 52);
+    axesB = { ...axesB, completeness: Math.min(axesB.completeness, 45) };
+    scoreA = Math.max(scoreA, scoreB + 12);
+    winnerIndex = 0;
+    critiqueB = `Failed Stage 1 gate (${auditB?.slopFlags.join(", ") || "truncated"}). ${critiqueB}`;
+  } else if (winnerIndex === 0 && scoreA < scoreB) {
+    scoreA = Math.min(99, scoreB + 2);
+  } else if (winnerIndex === 1 && scoreB < scoreA) {
+    scoreB = Math.min(99, scoreA + 2);
+  }
+
+  return {
     winnerIndex,
     scoreA,
     scoreB,
-    axesA: {
-      completeness: isTruncA ? 45 : scoreA,
-      craft: scoreA,
-      functionality: scoreA,
-      novelty: Math.max(65, scoreA - 4),
-    },
-    axesB: {
-      completeness: isTruncB ? 45 : scoreB,
-      craft: scoreB,
-      functionality: scoreB,
-      novelty: Math.max(65, scoreB - 2),
-    },
-    critiqueA:
-      winnerIndex === 0
-        ? "Delivered a complete, actionable response tailored directly to the brief."
-        : isTruncA
-          ? "Response cut off before completing the brief."
-          : "Solid perspective, but outscored on completeness and craft.",
-    critiqueB:
-      winnerIndex === 1
-        ? "Delivered a complete, sharper, and more immediately usable response."
-        : isTruncB
-          ? "Response cut off before completing the brief."
-          : "Good alternative framing, but outscored on completeness and depth.",
-    nextGenGradient:
-      "Ensure every requested section finishes cleanly with cohesive human-grade craft.",
-  });
+    axesA,
+    axesB,
+    critiqueA,
+    critiqueB,
+    nextGenGradient,
+    judgeConsensus,
+    rubricChecks,
+    auditA,
+    auditB,
+  };
 }
 
 async function handleRunMission(request: Request, env: Env): Promise<Response> {
@@ -1227,6 +1473,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         mutationDiff: spawnedChildren[0].mutationDiff,
         score: verdict.scoreA,
         axes: verdict.axesA,
+        audit: verdict.auditA,
         eloAfter: spawnedChildren[0].elo,
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
@@ -1240,6 +1487,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         mutationDiff: spawnedChildren[1].mutationDiff,
         score: verdict.scoreB,
         axes: verdict.axesB,
+        audit: verdict.auditB,
         eloAfter: spawnedChildren[1].elo,
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,
@@ -1294,6 +1542,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         deliverableMarkdown,
         winningAgentId: spawnedChildren[winnerIdx].id,
         prunedAgentIds: [spawnedChildren[loserIdx].id],
+        judgeConsensus: verdict.judgeConsensus,
+        rubricChecks: verdict.rubricChecks,
         evaluations,
         payouts: {
           winnerUsdc,

@@ -1,4 +1,22 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+
+export interface StaticAppAudit {
+  isComplete: boolean;
+  controlCount: number;
+  listenerCount: number;
+  hasSvg: boolean;
+  hasCssVars: boolean;
+  slopScore: number;
+  slopFlags: string[];
+  deterministicScore: number;
+}
+
+export interface DynamicRubricItem {
+  criterion: string;
+  passA: boolean;
+  passB: boolean;
+  weight: number;
+}
 
 export interface AppArenaCandidate {
   agentId: number;
@@ -8,7 +26,17 @@ export interface AppArenaCandidate {
   score: number;
   verdict: "winner" | "pruned";
   critique: string;
+  audit?: StaticAppAudit;
   fullOutput?: string;
+}
+
+interface RuntimeTelemetry {
+  agentId: number;
+  errors: string[];
+  controls: number;
+  overflowX: boolean;
+  emptyBody: boolean;
+  mutations: number;
 }
 
 interface AppPreviewArenaProps {
@@ -17,6 +45,8 @@ interface AppPreviewArenaProps {
   winningAgentId: number;
   selectedAgentId: number;
   winnerGeneration: number;
+  judgeConsensus?: string;
+  rubricChecks?: DynamicRubricItem[];
   running: boolean;
   onSelectAgent: (agentId: number) => void;
   onOverrideWinner: (agentId: number) => void;
@@ -32,12 +62,22 @@ function openHtmlInNewTab(html: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+function injectTelemetryHarness(html: string, agentId: number): string {
+  const harness = `<script>(function(){try{var id=${agentId};var errs=[];var muts=0;var send=function(){try{var controls=document.querySelectorAll("button,a,input,select,textarea,[role='button']").length;var overflowX=document.documentElement.scrollWidth>window.innerWidth+4;var emptyBody=(document.body&&document.body.innerText?document.body.innerText.trim().length:0)<4;window.parent.postMessage({__mitosisTelemetry:true,agentId:id,errors:errs.slice(0,5),controls:controls,overflowX:overflowX,emptyBody:emptyBody,mutations:muts},"*");}catch(_){}};window.addEventListener("error",function(e){errs.push(String(e.message||"Runtime error"));send();});window.addEventListener("unhandledrejection",function(e){errs.push(String((e.reason&&e.reason.message)||e.reason||"Unhandled rejection"));send();});var origErr=console.error;console.error=function(){errs.push(Array.prototype.slice.call(arguments).join(" ").slice(0,120));send();return origErr.apply(console,arguments);};window.addEventListener("load",function(){try{var obs=new MutationObserver(function(){muts++;send();});if(document.body)obs.observe(document.body,{childList:true,subtree:true,attributes:true});}catch(_){}setTimeout(send,150);setTimeout(send,700);});}catch(_){}})();</script>`;
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${harness}</body>`);
+  }
+  return `${html}${harness}`;
+}
+
 export function AppPreviewArena({
   missionId,
   candidates,
   winningAgentId,
   selectedAgentId,
   winnerGeneration,
+  judgeConsensus,
+  rubricChecks,
   running,
   onSelectAgent,
   onOverrideWinner,
@@ -48,6 +88,33 @@ export function AppPreviewArena({
   const [viewMode, setViewMode] = useState<"split" | "focus" | "code">("split");
   const [upgradePrompt, setUpgradePrompt] = useState("");
   const [copiedCode, setCopiedCode] = useState(false);
+  const [telemetryMap, setTelemetryMap] = useState<
+    Record<number, RuntimeTelemetry>
+  >({});
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | ({ __mitosisTelemetry?: boolean } & Partial<RuntimeTelemetry>)
+        | null;
+      if (!data || !data.__mitosisTelemetry || typeof data.agentId !== "number") {
+        return;
+      }
+      setTelemetryMap((prev) => ({
+        ...prev,
+        [data.agentId!]: {
+          agentId: data.agentId!,
+          errors: Array.isArray(data.errors) ? data.errors : [],
+          controls: Number(data.controls) || 0,
+          overflowX: Boolean(data.overflowX),
+          emptyBody: Boolean(data.emptyBody),
+          mutations: Number(data.mutations) || 0,
+        },
+      }));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
   const selected =
     candidates.find((c) => c.agentId === selectedAgentId) ?? candidates[0];
@@ -66,6 +133,30 @@ export function AppPreviewArena({
     if (!trimmed || !winner?.fullOutput || running) return;
     onEvolveWinner(trimmed, winner.fullOutput);
     setUpgradePrompt("");
+  };
+
+  const renderHealthStrip = (cand: AppArenaCandidate) => {
+    const t = telemetryMap[cand.agentId];
+    const errCount = t?.errors.length ?? 0;
+    const controls = t?.controls ?? cand.audit?.controlCount ?? 0;
+    const slop = cand.audit?.slopScore ?? 0;
+    const hasDefect =
+      errCount > 0 || t?.emptyBody || t?.overflowX || slop >= 25;
+    return (
+      <div
+        className={
+          hasDefect
+            ? "health-strip health-strip--warn mono"
+            : "health-strip health-strip--ok mono"
+        }
+      >
+        <span>{errCount === 0 ? "✓ 0 JS errors" : `✗ ${errCount} JS error${errCount > 1 ? "s" : ""}`}</span>
+        <span>· {controls} controls</span>
+        <span>· {t?.overflowX ? "⚠ overflow-x" : "clean viewport"}</span>
+        <span>· slop {slop}%</span>
+        {t && t.mutations > 0 ? <span>· {t.mutations} live DOM updates</span> : null}
+      </div>
+    );
   };
 
   return (
@@ -141,11 +232,7 @@ export function AppPreviewArena({
             return (
               <div
                 key={cand.agentId}
-                className={
-                  isWinner
-                    ? "app-pane app-pane--winner"
-                    : "app-pane"
-                }
+                className={isWinner ? "app-pane app-pane--winner" : "app-pane"}
               >
                 <div className="app-pane-head">
                   <div>
@@ -184,12 +271,13 @@ export function AppPreviewArena({
                     ) : null}
                   </div>
                 </div>
+                {renderHealthStrip(cand)}
                 <div className="app-iframe-shell">
                   <iframe
                     title={`Live preview — ${cand.agentName}`}
                     className="app-iframe"
                     sandbox="allow-scripts allow-downloads allow-modals allow-forms"
-                    srcDoc={html}
+                    srcDoc={injectTelemetryHarness(html, cand.agentId)}
                   />
                 </div>
               </div>
@@ -220,12 +308,16 @@ export function AppPreviewArena({
               ) : null}
             </div>
           </div>
+          {renderHealthStrip(selected)}
           <div className="app-iframe-shell app-iframe-shell--tall">
             <iframe
               title={`Full preview — ${selected.agentName}`}
               className="app-iframe"
               sandbox="allow-scripts allow-downloads allow-modals allow-forms"
-              srcDoc={selected.fullOutput || ""}
+              srcDoc={injectTelemetryHarness(
+                selected.fullOutput || "",
+                selected.agentId
+              )}
             />
           </div>
         </div>
@@ -235,6 +327,30 @@ export function AppPreviewArena({
         <pre className="app-code-view mono">
           <code>{selected.fullOutput || ""}</code>
         </pre>
+      ) : null}
+
+      {rubricChecks && rubricChecks.length > 0 && candidates.length >= 2 ? (
+        <div className="rubric-diff-box">
+          <div className="rubric-diff-head">
+            <strong>DynamicRubric Binary Verification</strong>
+            {judgeConsensus ? (
+              <span className="elo-pill mono">{judgeConsensus}</span>
+            ) : null}
+          </div>
+          <div className="rubric-diff-list mono">
+            {rubricChecks.map((item, idx) => (
+              <div key={idx} className="rubric-diff-row">
+                <span className="rubric-criterion">{item.criterion}</span>
+                <span className={item.passA ? "rubric-pass" : "rubric-fail"}>
+                  {candidates[0].agentName}: {item.passA ? "PASS" : "FAIL"}
+                </span>
+                <span className={item.passB ? "rubric-pass" : "rubric-fail"}>
+                  {candidates[1].agentName}: {item.passB ? "PASS" : "FAIL"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
       ) : null}
 
       <form className="app-evolve-bar" onSubmit={handleEvolveSubmit}>
@@ -261,9 +377,7 @@ export function AppPreviewArena({
             className="btn btn-primary"
             disabled={running || !upgradePrompt.trim()}
           >
-            {running
-              ? "Evolving…"
-              : `Breed Gen ${winnerGeneration + 1}`}
+            {running ? "Evolving…" : `Breed Gen ${winnerGeneration + 1}`}
           </button>
         </div>
       </form>

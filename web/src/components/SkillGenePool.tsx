@@ -16,27 +16,51 @@ export interface SkillGene {
 
 export const INITIAL_SKILLS: SkillGene[] = [
   {
-    id: "skill-human-craft-ui",
-    name: "Human-Craft Editorial UI",
+    id: "skill-swiss-editorial",
+    name: "DESIGN.md · Swiss Editorial Brutalist",
     squad: "atelier",
     content:
-      "Design like a senior human product designer: restrained 2-color palette, crisp typographic hierarchy, generous whitespace, hairline borders, zero neon-purple AI slop, zero placeholder text, and smooth responsive layout.",
+      "Three-tier CSS tokens: warm off-white canvas (#f7f6f2), deep ink (#141514), 1px hairline rules, strict 4px spacing grid, single forest/vermilion accent, tabular-nums for all metrics, zero purple gradients, zero shadows or emoji icons.",
     active: true,
     runs: 4,
     wins: 4,
-    avgScore: 93,
+    avgScore: 94,
     source: "curated",
   },
   {
     id: "skill-zero-bug-js",
-    name: "Zero-Bug Interactive JS",
+    name: "Zero-Bug Interactive JS + Real CRUD",
     squad: "forge",
     content:
-      "Write clean, defensive vanilla JS with centralized state, keyboard shortcuts, realistic pre-loaded sample data, instant visual feedback, and zero alert()/prompt() calls or broken event listeners.",
+      "Centralized JS state, working Add/Edit/Delete controls (never hardcoded static Task 1/2/3 lists), keyboard shortcuts, Web Audio or SVG feedback where relevant, defensive error handling, and zero alert()/prompt() popups.",
     active: true,
     runs: 4,
     wins: 3,
+    avgScore: 92,
+    source: "curated",
+  },
+  {
+    id: "skill-warm-tactile",
+    name: "DESIGN.md · Warm Tactile Studio",
+    squad: "atelier",
+    content:
+      "Warm stone/paper surfaces (#faf7f2 / #f0ebe1), deep espresso ink, amber/terracotta accent, subtle tactile button press states, mathematical nested radii (r_inner = r_outer - pad), and generous human breathing room.",
+    active: false,
+    runs: 3,
+    wins: 3,
     avgScore: 91,
+    source: "curated",
+  },
+  {
+    id: "skill-dense-terminal",
+    name: "DESIGN.md · Dense Terminal Pro",
+    squad: "forge",
+    content:
+      "High-contrast obsidian workspace (#0d1012), hairline slate borders (#232a30), crisp emerald/cyan status indicators, monospace numeric readouts, keyboard-first command bar, and zero glowing neon AI slop.",
+    active: false,
+    runs: 3,
+    wins: 2,
+    avgScore: 90,
     source: "curated",
   },
   {

@@ -30,10 +30,13 @@ interface AgentNode {
   id: number;
   parentId: number;
   generation: number;
+  operator?: string;
   name: string;
   role: string;
   mutationThesis: string;
+  mutationDiff?: string;
   systemPrompt: string;
+  lastCritique?: string;
   creatorWallet: Address;
   dnaBlob: MorseStoredBlob;
   wins: number;
@@ -46,6 +49,8 @@ interface CandidateEvaluation {
   agentId: number;
   agentName: string;
   role: string;
+  operator?: string;
+  mutationDiff?: string;
   score: number;
   verdict: "winner" | "pruned";
   critique: string;
@@ -352,6 +357,7 @@ export function App() {
             name: parent.name,
             role: parent.role,
             systemPrompt: parent.systemPrompt,
+            lastCritique: parent.lastCritique,
           },
           hasGrandparent: parent.parentId !== 0,
           nextAgentId: agents.length + 1,
@@ -904,7 +910,15 @@ export function App() {
                               {ev.score}/100 ({ev.verdict})
                             </span>
                           </div>
-                          <span className="agent-node-role">{ev.role}</span>
+                          <span className="agent-node-role">
+                            {ev.role}
+                            {ev.operator ? ` · ${ev.operator}` : ""}
+                          </span>
+                          {ev.mutationDiff ? (
+                            <span className="metric-label mono">
+                              Δ {ev.mutationDiff}
+                            </span>
+                          ) : null}
                           <p className="section-note">{ev.critique}</p>
                         </button>
                       );
@@ -1028,10 +1042,16 @@ export function App() {
                             </div>
                             <span className="agent-node-role">
                               {agent.role}
+                              {agent.operator ? ` · ${agent.operator}` : ""}
                             </span>
                             {parentNode ? (
                               <span className="metric-label mono">
                                 Bred from #{parentNode.id} {parentNode.name}
+                              </span>
+                            ) : null}
+                            {agent.mutationDiff ? (
+                              <span className="metric-label mono">
+                                Δ {agent.mutationDiff}
                               </span>
                             ) : null}
                             <p className="section-note">
@@ -1047,18 +1067,31 @@ export function App() {
                               >
                                 DNA: {truncateBlobId(agent.dnaBlob.blobId)}
                               </button>
-                              {agent.alive ? (
+                              <div className="preset-row">
                                 <button
                                   type="button"
                                   className="preset-btn"
-                                  onClick={() => {
-                                    setSelectedParentId(agent.id);
-                                    navigate("/studio");
-                                  }}
+                                  onClick={() =>
+                                    void navigator.clipboard.writeText(
+                                      agent.systemPrompt
+                                    )
+                                  }
                                 >
-                                  Hire & mutate
+                                  Copy prompt
                                 </button>
-                              ) : null}
+                                {agent.alive ? (
+                                  <button
+                                    type="button"
+                                    className="preset-btn"
+                                    onClick={() => {
+                                      setSelectedParentId(agent.id);
+                                      navigate("/studio");
+                                    }}
+                                  >
+                                    Hire & mutate
+                                  </button>
+                                ) : null}
+                              </div>
                             </div>
                             <div className="agent-node-stats mono">
                               <span>Wins: {agent.wins}</span>

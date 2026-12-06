@@ -25,15 +25,6 @@ interface Env {
   LLM_MODEL?: string;
 }
 
-interface ParentSnapshot {
-  id: number;
-  parentId: number;
-  generation: number;
-  name: string;
-  role: string;
-  systemPrompt: string;
-}
-
 interface RunRequestBody {
   parent: ParentSnapshot;
   hasGrandparent: boolean;
@@ -258,123 +249,106 @@ async function runRealLlm(
   );
 }
 
-type DomainKey = "travel" | "career" | "startup" | "study" | "content" | "web3";
-
-function detectDomain(prompt: string, category?: string): DomainKey {
-  const c = (category || "").toLowerCase();
-  const p = prompt.toLowerCase();
-  if (c.includes("travel") || p.includes("trip") || p.includes("itinerary") || p.includes("tokyo") || p.includes("flight") || p.includes("vacation")) {
-    return "travel";
-  }
-  if (c.includes("career") || p.includes("resume") || p.includes("interview") || p.includes("job") || p.includes("cold email") || p.includes("outreach")) {
-    return "career";
-  }
-  if (c.includes("study") || p.includes("teach") || p.includes("learn") || p.includes("explain") || p.includes("study plan") || p.includes("exam")) {
-    return "study";
-  }
-  if (c.includes("content") || p.includes("youtube") || p.includes("tiktok") || p.includes("script") || p.includes("hook") || p.includes("viral") || p.includes("post")) {
-    return "content";
-  }
-  if (c.includes("web3") || p.includes("solidity") || p.includes("audit") || p.includes("erc-20") || p.includes("smart contract") || p.includes("token") || p.includes("arc") || p.includes("walrus")) {
-    return "web3";
-  }
-  return "startup";
+interface ParentSnapshot {
+  id: number;
+  parentId: number;
+  generation: number;
+  name: string;
+  role: string;
+  systemPrompt: string;
+  lastCritique?: string;
 }
 
-function designMutations(parent: ParentSnapshot, domain: DomainKey) {
+interface MutatedSpec {
+  name: string;
+  role: string;
+  operator: "TextGrad-Gradient" | "MAP-Elites-Crossover";
+  mutationThesis: string;
+  mutationDiff: string;
+  systemPrompt: string;
+}
+
+async function evolveChildGenomes(
+  parent: ParentSnapshot,
+  missionPrompt: string,
+  env: Env,
+  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+): Promise<[MutatedSpec, MutatedSpec]> {
   const nextGen = parent.generation + 1;
+  const mutatorSystem =
+    'You are an evolutionary prompt-optimization engine implementing TextGrad (critique-guided gradient mutation) and MAP-Elites (novelty crossover). Given a parent agent system prompt, its prior critique, and a user mission, synthesize TWO genuinely distinct mutated child agent system prompts. Respond ONLY with valid JSON: {"childA":{"name":"short codename","role":"3-5 word specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact change made to parent prompt","systemPrompt":"full evolved system prompt (60-110 words)"},"childB":{"name":"short codename","role":"3-5 word contrasting specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact novelty crossover injected","systemPrompt":"full evolved system prompt (60-110 words)"}}.';
 
-  const presets: Record<
-    DomainKey,
-    Array<{ name: string; role: string; mutationThesis: string; systemPrompt: string }>
-  > = {
-    travel: [
-      {
-        name: `LocalScout-G${nextGen}A`,
-        role: "Local Culture & Food Curator",
-        mutationThesis: "Finds neighborhood gems, walking clusters, and authentic local food spots over tourist traps.",
-        systemPrompt: "You are an elite local travel insider. Give concrete neighborhood names, real transit tips, specific food picks, and realistic dollar estimates. No generic fluff. Use clean Markdown headings and bullet points.",
-      },
-      {
-        name: `BudgetOpt-G${nextGen}B`,
-        role: "Budget & Logistics Optimizer",
-        mutationThesis: "Maximizes experiences per dollar using transit passes, off-peak timing, and zero-backtrack routes.",
-        systemPrompt: "You are a ruthless travel logistics & budget optimizer. Build a day-by-day plan with exact cost breakdowns, pass savings, booking lead times, and zero wasted transit. Use clean Markdown headings and bullet points.",
-      },
-    ],
-    career: [
-      {
-        name: `HiringLead-G${nextGen}A`,
-        role: "Hiring Manager Critic",
-        mutationThesis: "Cuts fluff and rewrites experience into measurable business outcomes hiring managers scan for in 6 seconds.",
-        systemPrompt: "You are a blunt VP / Hiring Manager who reviews 500 candidates a month. Give concrete rewritten copy, measurable impact bullets, and direct interview scripts. Zero generic advice. Use clean Markdown.",
-      },
-      {
-        name: `StoryCraft-G${nextGen}B`,
-        role: "Executive Narrative Coach",
-        mutationThesis: "Positions your background as a memorable narrative arc with a sharp, reply-worthy outreach hook.",
-        systemPrompt: "You are an executive positioning and copywriting coach. Write copy-paste-ready outreach messages, positioning hooks, and standout storytelling angles. Zero clichés. Use clean Markdown.",
-      },
-    ],
-    study: [
-      {
-        name: `AnalogyTutor-G${nextGen}A`,
-        role: "Visual Analogy Teacher",
-        mutationThesis: "Turns complex topics into everyday mental models with bite-sized daily practice checks.",
-        systemPrompt: "You are a world-class Feynman-style teacher. Explain clearly with vivid everyday analogies, zero unnecessary jargon, concrete worked examples, and a practical study plan. Use clean Markdown.",
-      },
-      {
-        name: `FirstPrinc-G${nextGen}B`,
-        role: "First-Principles Professor",
-        mutationThesis: "Builds understanding from core axioms up to real-world applications and self-test questions.",
-        systemPrompt: "You are a rigorous first-principles professor. Break the topic down to its foundational laws, expose common misconceptions, and include active-recall test questions with answers. Use clean Markdown.",
-      },
-    ],
-    content: [
-      {
-        name: `HookLab-G${nextGen}A`,
-        role: "Retention & Hook Engineer",
-        mutationThesis: "Optimizes the first 3 seconds, pattern interrupts, and pacing to maximize watch-through rate.",
-        systemPrompt: "You are a top short-form video strategist. Write word-for-word spoken scripts with 3 alternative opening hooks, on-screen visual cues, and pacing timestamps. No fluff. Use clean Markdown.",
-      },
-      {
-        name: `BrandVoice-G${nextGen}B`,
-        role: "Editorial Storyteller",
-        mutationThesis: "Builds trust and shareability through authentic human tension rather than clickbait gimmicks.",
-        systemPrompt: "You are an editorial creative director. Write a deeply resonant, word-for-word script built around human tension, crisp cadence, and a memorable closing line. Use clean Markdown.",
-      },
-    ],
-    web3: [
-      {
-        name: `Formalist-G${nextGen}A`,
-        role: "Formal Invariant & Architecture Analyst",
-        mutationThesis: "Proves state-machine invariants, protocol economics, and exact security boundaries.",
-        systemPrompt: "You are a senior Solidity security researcher and protocol architect. Give deeply specific, technical analysis with exact mechanisms, edge cases, concrete mitigations, and zero generic filler. Use clean Markdown.",
-      },
-      {
-        name: `RedTeam-G${nextGen}B`,
-        role: "Adversarial Exploit & Risk Hunter",
-        mutationThesis: "Models economic attacks, failure modes, and sharp competitive trade-offs.",
-        systemPrompt: "You are an adversarial crypto red-teamer and institutional analyst. Expose concrete failure vectors, economic trade-offs, and blunt recommendations backed by real protocol mechanics. Use clean Markdown.",
-      },
-    ],
-    startup: [
-      {
-        name: `GrowthArch-G${nextGen}A`,
-        role: "Go-To-Market Builder",
-        mutationThesis: "Maps the fastest path to the first 100 paying users with concrete channels and weekly metrics.",
-        systemPrompt: "You are a hands-on startup operator who has taken 5 products from 0 to 1,000 paying users. Give exact pricing, distribution channels, outreach tactics, and week-by-week metrics. Zero fluff. Use clean Markdown.",
-      },
-      {
-        name: `RedTeamVC-G${nextGen}B`,
-        role: "Skeptical Stress-Tester",
-        mutationThesis: "Finds the hidden assumptions that kill new products and redesigns the sharpest wedge to win.",
-        systemPrompt: "You are a sharp, skeptical seed investor and product strategist. Expose the top 3 assumptions that could kill this idea, narrow the wedge to win fast, and lay out a brutal, actionable plan. Use clean Markdown.",
-      },
-    ],
-  };
+  const mutatorUser = [
+    `Parent Agent: ${parent.name} (Gen ${parent.generation}, Role: ${parent.role})`,
+    `Parent System Prompt: ${parent.systemPrompt}`,
+    parent.lastCritique
+      ? `Prior Generation Judge Gradient (fix this weakness in childA): ${parent.lastCritique}`
+      : `Prior Generation Judge Gradient: Maximize concrete specificity, eliminate generic advice, and force structured decision-ready output.`,
+    `Target Mission: ${missionPrompt}`,
+    `Create childA using TextGrad-Gradient (refining the parent prompt to eliminate weaknesses) and childB using MAP-Elites-Crossover (injecting an adversarial or first-principles cognitive strategy).`,
+  ].join("\n\n");
 
-  return presets[domain];
+  try {
+    const { text } = await runRealLlm(mutatorSystem, mutatorUser, env, byok);
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) {
+      const parsed = JSON.parse(match[0]) as {
+        childA?: Partial<MutatedSpec>;
+        childB?: Partial<MutatedSpec>;
+      };
+      if (parsed.childA?.systemPrompt && parsed.childB?.systemPrompt) {
+        return [
+          {
+            name: `${(parsed.childA.name || "GradOpt").replace(/\s+/g, "")}-G${nextGen}A`,
+            role: parsed.childA.role || "Gradient-Refined Specialist",
+            operator: "TextGrad-Gradient",
+            mutationThesis:
+              parsed.childA.mutationThesis ||
+              "Applies critique-guided gradient refinement to tighten the parent prompt.",
+            mutationDiff:
+              parsed.childA.mutationDiff ||
+              "Tightened specificity constraints and structured output rubric from parent DNA.",
+            systemPrompt: parsed.childA.systemPrompt,
+          },
+          {
+            name: `${(parsed.childB.name || "Novelty").replace(/\s+/g, "")}-G${nextGen}B`,
+            role: parsed.childB.role || "Novelty Crossover Specialist",
+            operator: "MAP-Elites-Crossover",
+            mutationThesis:
+              parsed.childB.mutationThesis ||
+              "Injects adversarial first-principles inversion to explore a new Quality-Diversity niche.",
+            mutationDiff:
+              parsed.childB.mutationDiff ||
+              "Crossed parent DNA with adversarial stress-testing and counter-example synthesis.",
+            systemPrompt: parsed.childB.systemPrompt,
+          },
+        ];
+      }
+    }
+  } catch {
+    // Fall back to deterministic evolutionary operators if JSON parse fails
+  }
+
+  return [
+    {
+      name: `TextGrad-G${nextGen}A`,
+      role: "Gradient-Refined Specialist",
+      operator: "TextGrad-Gradient",
+      mutationThesis:
+        "Refines the parent genome using textual gradient descent to eliminate vague advice.",
+      mutationDiff: `Inherited Gen-${parent.generation} DNA + enforced concrete numbers, named mechanisms, and falsifiable steps.`,
+      systemPrompt: `${parent.systemPrompt}\n\n[Gen-${nextGen} TextGrad Mutation]: Eliminate all generic filler. Every recommendation must include concrete numbers, exact trade-offs, and immediately executable steps formatted in crisp Markdown.`,
+    },
+    {
+      name: `MapElite-G${nextGen}B`,
+      role: "Adversarial Novelty Specialist",
+      operator: "MAP-Elites-Crossover",
+      mutationThesis:
+        "Crosses the parent genome with adversarial inversion to uncover non-obvious winning angles.",
+      mutationDiff: `Crossed Gen-${parent.generation} DNA + injected first-principles inversion and failure-mode red-teaming.`,
+      systemPrompt: `${parent.systemPrompt}\n\n[Gen-${nextGen} MAP-Elites Crossover]: Challenge the default framing of the prompt. Start by exposing the top hidden failure mode, then deliver a sharper, contrarian, high-leverage solution in crisp Markdown.`,
+    },
+  ];
 }
 
 interface JudgeVerdict {
@@ -383,6 +357,7 @@ interface JudgeVerdict {
   scoreB: number;
   critiqueA: string;
   critiqueB: string;
+  nextGenGradient: string;
 }
 
 async function judgeCompetingOutputs(
@@ -395,7 +370,7 @@ async function judgeCompetingOutputs(
   byok?: { apiKey?: string; baseUrl?: string; model?: string }
 ): Promise<JudgeVerdict> {
   const judgeSystem =
-    'You are an impartial, strict AI quality evaluator. Compare two specialist responses to a user request. Score each 1-100 on specificity, depth, and practical usefulness. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence"}.';
+    'You are an impartial, strict AI evolutionary judge (PromptBreeder / TextGrad rubric). Score two specialist responses 1-100 on specificity, depth, and real-world usefulness. Also produce a 1-sentence textual gradient ("nextGenGradient") telling the next generation how to beat the winner. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
 
   const judgeUser = `User Request:\n${missionPrompt}\n\n--- RESPONSE 0 (${nameA}) ---\n${outputA.slice(0, 1800)}\n\n--- RESPONSE 1 (${nameB}) ---\n${outputB.slice(0, 1800)}`;
 
@@ -420,6 +395,9 @@ async function judgeCompetingOutputs(
           parsed.critiqueA || "Strong structured reasoning with clear execution steps.",
         critiqueB:
           parsed.critiqueB || "Sharp alternative angle with concrete trade-off analysis.",
+        nextGenGradient:
+          parsed.nextGenGradient ||
+          "Push deeper on quantitative edge cases and cite concrete failure thresholds.",
       };
     }
   } catch {
@@ -439,6 +417,8 @@ async function judgeCompetingOutputs(
       winnerIndex === 1
         ? "Delivered sharper specificity and more immediately usable recommendations."
         : "Good alternative framing, but outscored on depth and practical execution.",
+    nextGenGradient:
+      "Tighten concrete examples and stress-test the primary bottleneck more rigorously.",
   };
 }
 
@@ -458,14 +438,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const baseAgentId = Number(body.nextAgentId || 2);
     const sponsorWallet =
       body.sponsorWallet || "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860";
-    const domain = detectDomain(body.prompt.trim(), body.category);
+    const domain = (body.category || "general").toLowerCase();
     const byok = {
       apiKey: body.byokApiKey,
       baseUrl: body.byokBaseUrl,
       model: body.byokModel,
     };
 
-    const specs = designMutations(parent, domain);
+    // 0. Real LLM Genetic Mutation (TextGrad-Gradient vs MAP-Elites-Crossover)
+    const specs = await evolveChildGenomes(parent, body.prompt.trim(), env, byok);
     const createdAt = new Date().toISOString();
     const isPrivate = body.privateMode !== false;
 
@@ -487,7 +468,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       ? await encryptForWalrus(rawMissionJson)
       : null;
 
-    // 1. Run BOTH real AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
+    // 1. Run BOTH evolved AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
     const [missionBlobRaw, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
       publishToWalrus(
         sealedMission ? sealedMission.sealedJson : rawMissionJson,
@@ -497,14 +478,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       publishToWalrus(
         JSON.stringify(
           {
-            schema: "mitosis.agent.v1",
+            schema: "mitosis.agent.v2",
             id: baseAgentId,
             parentId: parent.id,
             generation: parent.generation + 1,
-            domain,
+            operator: specs[0].operator,
             name: specs[0].name,
             role: specs[0].role,
             mutationThesis: specs[0].mutationThesis,
+            mutationDiff: specs[0].mutationDiff,
             systemPrompt: specs[0].systemPrompt,
             createdAt,
           },
@@ -517,14 +499,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       publishToWalrus(
         JSON.stringify(
           {
-            schema: "mitosis.agent.v1",
+            schema: "mitosis.agent.v2",
             id: baseAgentId + 1,
             parentId: parent.id,
             generation: parent.generation + 1,
-            domain,
+            operator: specs[1].operator,
             name: specs[1].name,
             role: specs[1].role,
             mutationThesis: specs[1].mutationThesis,
+            mutationDiff: specs[1].mutationDiff,
             systemPrompt: specs[1].systemPrompt,
             createdAt,
           },
@@ -545,10 +528,13 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       id: baseAgentId + idx,
       parentId: parent.id,
       generation: parent.generation + 1,
+      operator: spec.operator,
       name: spec.name,
       role: spec.role,
       mutationThesis: spec.mutationThesis,
+      mutationDiff: spec.mutationDiff,
       systemPrompt: spec.systemPrompt,
+      lastCritique: "",
       creatorWallet: sponsorWallet,
       dnaBlob: dnaBlobs[idx],
       wins: 0,
@@ -559,7 +545,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
 
     const outputs = [runA.text, runB.text];
 
-    // 2. Real AI Judge evaluates both outputs head-to-head
+    // 2. Real AI Judge evaluates both outputs head-to-head and produces nextGenGradient
     const verdict = await judgeCompetingOutputs(
       body.prompt.trim(),
       spawnedChildren[0].name,
@@ -575,6 +561,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
 
     spawnedChildren[loserIdx].alive = false;
     spawnedChildren[winnerIdx].wins = 1;
+    spawnedChildren[winnerIdx].lastCritique = verdict.nextGenGradient;
 
     const parentRoyaltyUsdc = Number((budgetUsdc * 0.1).toFixed(6));
     const grandparentRoyaltyUsdc = body.hasGrandparent
@@ -590,6 +577,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         agentId: spawnedChildren[0].id,
         agentName: spawnedChildren[0].name,
         role: spawnedChildren[0].role,
+        operator: spawnedChildren[0].operator,
+        mutationDiff: spawnedChildren[0].mutationDiff,
         score: verdict.scoreA,
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
@@ -599,6 +588,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         agentId: spawnedChildren[1].id,
         agentName: spawnedChildren[1].name,
         role: spawnedChildren[1].role,
+        operator: spawnedChildren[1].operator,
+        mutationDiff: spawnedChildren[1].mutationDiff,
         score: verdict.scoreB,
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,

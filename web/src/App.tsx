@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Address } from "viem";
+import { AppPreviewArena } from "./components/AppPreviewArena";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   API_URL,
@@ -60,6 +61,7 @@ interface CandidateEvaluation {
 
 interface MissionRecord {
   id: number;
+  mode?: "app" | "text";
   parentAgentId: number;
   domain?: string;
   computeTier?: string;
@@ -130,6 +132,57 @@ const INITIAL_AGENTS: AgentNode[] = [
     totalEarnedUsdc: 0,
     alive: true,
     createdAt: "2026-12-05T00:00:00.000Z",
+  },
+];
+
+const APP_USE_CASES = [
+  {
+    id: "focus-app",
+    mode: "app" as const,
+    title: "Focus Timer + Synth Ambience",
+    tagline: "Craft UI builder vs. dark studio creative coder",
+    prompt:
+      "Build an interactive Pomodoro focus timer app with customizable durations, a task checklist, session streak counter, Web Audio gentle chime + brown noise toggle, and keyboard shortcuts (Space to start/pause).",
+  },
+  {
+    id: "pricing-calc",
+    mode: "app" as const,
+    title: "SaaS Pricing & ROI Calculator",
+    tagline: "Editorial Swiss utility vs. interactive visual cockpit",
+    prompt:
+      "Build an interactive SaaS pricing and ROI calculator with monthly/annual billing toggle, team seat slider, usage tier comparison cards, live savings breakdown chart, and instant quote summary export.",
+  },
+  {
+    id: "runway-sim",
+    mode: "app" as const,
+    title: "Startup Runway & Burn Simulator",
+    tagline: "Precision financial tool vs. scenario explorer",
+    prompt:
+      "Build a startup burn-rate and runway simulator with cash balance, editable expense items, MRR growth rate slider, live SVG runway chart showing zero-cash month, and CSV export.",
+  },
+  {
+    id: "kanban-board",
+    mode: "app" as const,
+    title: "Drag-and-Drop Kanban Board",
+    tagline: "Minimalist productivity vs. tactile power workspace",
+    prompt:
+      "Build a drag-and-drop Kanban sprint board with To Do, In Progress, and Done columns, priority badges, add/delete/edit cards, search filter, and card counts per column.",
+  },
+  {
+    id: "pitch-deck",
+    mode: "app" as const,
+    title: "Interactive Pitch Deck Viewer",
+    tagline: "Clean investor deck vs. animated visual showcase",
+    prompt:
+      "Build a 6-slide interactive startup pitch deck viewer with arrow-key navigation, progress bar, animated key metric counters, visual traction chart, and a speaker notes toggle.",
+  },
+  {
+    id: "arcade-game",
+    mode: "app" as const,
+    title: "Playable Neon Brick Breaker",
+    tagline: "Tight arcade physics vs. synthwave juice & combos",
+    prompt:
+      "Build a playable HTML5 Canvas Breakout / Brick Breaker arcade game with mouse and arrow-key paddle control, multi-hit bricks, combo score multiplier, Web Audio retro sound effects, and restart screen.",
   },
 ];
 
@@ -222,9 +275,12 @@ export function App() {
   const [missions, setMissions] = useState<MissionRecord[]>(initial.missions);
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
+  const [missionMode, setMissionMode] = useState<"app" | "text">("app");
   const [selectedParentId, setSelectedParentId] = useState<number>(1);
-  const [selectedCategory, setSelectedCategory] = useState<string>("travel");
-  const [prompt, setPrompt] = useState<string>(USE_CASES[0].prompt);
+  const [selectedCategory, setSelectedCategory] = useState<string>(
+    APP_USE_CASES[0].id
+  );
+  const [prompt, setPrompt] = useState<string>(APP_USE_CASES[0].prompt);
   const [budgetUsdc, setBudgetUsdc] = useState<string>("0.5");
   const [byokApiKey, setByokApiKey] = useState<string>("");
   const [byokModel, setByokModel] = useState<string>("gpt-4o-mini");
@@ -310,14 +366,21 @@ export function App() {
     }
   };
 
-  const launchUseCase = (useCase: (typeof USE_CASES)[number]) => {
+  const launchUseCase = (
+    useCase: { id: string; prompt: string; mode?: "app" | "text" }
+  ) => {
+    setMissionMode(useCase.mode ?? "text");
     setSelectedCategory(useCase.id);
     setPrompt(useCase.prompt);
     navigate("/studio");
   };
 
-  const handleRunMission = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const executeMission = async (options?: {
+    overridePrompt?: string;
+    overrideParentId?: number;
+    overrideMode?: "app" | "text";
+    previousAppCode?: string;
+  }) => {
     setRunError("");
     setRunning(true);
     setActiveStep(0);
@@ -325,7 +388,11 @@ export function App() {
     let stepTimer: number | undefined;
 
     try {
-      const parent = agents.find((a) => a.id === selectedParentId && a.alive);
+      const targetParentId = options?.overrideParentId ?? selectedParentId;
+      const targetMode = options?.overrideMode ?? missionMode;
+      const targetPrompt = (options?.overridePrompt ?? prompt).trim();
+
+      const parent = agents.find((a) => a.id === targetParentId && a.alive);
       if (!parent) {
         throw new Error("Select a living parent agent to mutate.");
       }
@@ -367,7 +434,9 @@ export function App() {
           hasGrandparent: parent.parentId !== 0,
           nextAgentId: agents.length + 1,
           nextMissionId: missions.length + 1,
-          prompt: prompt.trim(),
+          prompt: targetPrompt,
+          mode: targetMode,
+          previousAppCode: options?.previousAppCode,
           category: selectedCategory,
           privateMode: true,
           budgetUsdc: numericBudget,
@@ -426,6 +495,11 @@ export function App() {
     } finally {
       setRunning(false);
     }
+  };
+
+  const handleRunMission = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await executeMission();
   };
 
   const handleInspectBlob = async (blob: MorseStoredBlob) => {
@@ -503,7 +577,24 @@ export function App() {
     }
   };
 
+  const handleDownloadHtml = (html: string, filename: string) => {
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDownloadMarkdown = (mission: MissionRecord) => {
+    if (mission.mode === "app") {
+      handleDownloadHtml(
+        mission.deliverableMarkdown,
+        `mitosis-app-mission-${mission.id}.html`
+      );
+      return;
+    }
     const blob = new Blob([mission.deliverableMarkdown], {
       type: "text/markdown;charset=utf-8",
     });
@@ -533,6 +624,8 @@ export function App() {
             ...a,
             alive: true,
             wins: Math.max(1, a.wins + 1),
+            lastCritique:
+              "Human operator overrode the AI judge and crowned this specialist as winner. Preserve its clarity, completeness, and UX strengths in the next generation.",
             totalEarnedUsdc: Number(
               (a.totalEarnedUsdc + mission.payouts.winnerUsdc).toFixed(6)
             ),
@@ -724,7 +817,7 @@ export function App() {
                 </div>
 
                 <div className="usecase-grid">
-                  {USE_CASES.map((uc) => (
+                  {APP_USE_CASES.map((uc) => (
                     <button
                       key={uc.id}
                       type="button"
@@ -797,29 +890,74 @@ export function App() {
 
               <div className="studio-grid">
                 <form className="studio-form" onSubmit={handleRunMission}>
-                  <div className="preset-row">
-                    {USE_CASES.map((uc) => (
-                      <button
-                        key={uc.id}
-                        type="button"
-                        className={
-                          selectedCategory === uc.id
-                            ? "preset-btn preset-btn--active"
-                            : "preset-btn"
+                  <div className="mode-switcher" role="tablist" aria-label="Mission mode">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={missionMode === "app"}
+                      className={
+                        missionMode === "app"
+                          ? "mode-tab mode-tab--active"
+                          : "mode-tab"
+                      }
+                      onClick={() => {
+                        setMissionMode("app");
+                        if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
+                          setSelectedCategory(APP_USE_CASES[0].id);
+                          setPrompt(APP_USE_CASES[0].prompt);
                         }
-                        onClick={() => {
-                          setSelectedCategory(uc.id);
-                          setPrompt(uc.prompt);
-                        }}
-                      >
-                        {uc.title}
-                      </button>
-                    ))}
+                      }}
+                    >
+                      Live App Builder
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={missionMode === "text"}
+                      className={
+                        missionMode === "text"
+                          ? "mode-tab mode-tab--active"
+                          : "mode-tab"
+                      }
+                      onClick={() => {
+                        setMissionMode("text");
+                        if (!USE_CASES.some((u) => u.id === selectedCategory)) {
+                          setSelectedCategory(USE_CASES[0].id);
+                          setPrompt(USE_CASES[0].prompt);
+                        }
+                      }}
+                    >
+                      Strategy &amp; Research
+                    </button>
+                  </div>
+
+                  <div className="preset-row">
+                    {(missionMode === "app" ? APP_USE_CASES : USE_CASES).map(
+                      (uc) => (
+                        <button
+                          key={uc.id}
+                          type="button"
+                          className={
+                            selectedCategory === uc.id
+                              ? "preset-btn preset-btn--active"
+                              : "preset-btn"
+                          }
+                          onClick={() => {
+                            setSelectedCategory(uc.id);
+                            setPrompt(uc.prompt);
+                          }}
+                        >
+                          {uc.title}
+                        </button>
+                      )
+                    )}
                   </div>
 
                   <div className="field-group">
                     <label htmlFor="mission-prompt" className="field-label">
-                      What do you want two AI specialists to compete on?
+                      {missionMode === "app"
+                        ? "What interactive web app should two rival builders race to create?"
+                        : "What do you want two AI specialists to compete on?"}
                     </label>
                     <textarea
                       id="mission-prompt"
@@ -986,7 +1124,9 @@ export function App() {
                         className="btn btn-secondary"
                         onClick={() => handleDownloadMarkdown(latestMission)}
                       >
-                        Download .md
+                        {latestMission.mode === "app"
+                          ? "Download .html"
+                          : "Download .md"}
                       </button>
                     </div>
                   </div>
@@ -1030,35 +1170,73 @@ export function App() {
                   </div>
 
                   <div className="deliverable-card">
-                    {viewingAgentId !== null &&
-                    viewingAgentId !== latestMission.winningAgentId ? (
-                      <div
-                        className="mission-head"
-                        style={{ marginBottom: "var(--space-md)" }}
-                      >
-                        <span className="section-note">
-                          Viewing AI-pruned specialist. Prefer this answer?
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() =>
-                            handleOverrideWinner(latestMission, viewingAgentId)
+                    {latestMission.mode === "app" ? (
+                      <AppPreviewArena
+                        missionId={latestMission.id}
+                        candidates={latestMission.evaluations}
+                        winningAgentId={latestMission.winningAgentId}
+                        selectedAgentId={
+                          viewingAgentId ?? latestMission.winningAgentId
+                        }
+                        winnerGeneration={
+                          agents.find(
+                            (a) => a.id === latestMission.winningAgentId
+                          )?.generation ?? 1
+                        }
+                        running={running}
+                        onSelectAgent={(id) => setViewingAgentId(id)}
+                        onOverrideWinner={(id) =>
+                          handleOverrideWinner(latestMission, id)
+                        }
+                        onDownloadHtml={handleDownloadHtml}
+                        onCopyCode={(html) => void copyTextReliable(html)}
+                        onEvolveWinner={(upgradePrompt, winningHtml) => {
+                          setMissionMode("app");
+                          setPrompt(upgradePrompt);
+                          void executeMission({
+                            overridePrompt: upgradePrompt,
+                            overrideParentId: latestMission.winningAgentId,
+                            overrideMode: "app",
+                            previousAppCode: winningHtml,
+                          });
+                        }}
+                      />
+                    ) : (
+                      <>
+                        {viewingAgentId !== null &&
+                        viewingAgentId !== latestMission.winningAgentId ? (
+                          <div
+                            className="mission-head"
+                            style={{ marginBottom: "var(--space-md)" }}
+                          >
+                            <span className="section-note">
+                              Viewing AI-pruned specialist. Prefer this answer?
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() =>
+                                handleOverrideWinner(
+                                  latestMission,
+                                  viewingAgentId
+                                )
+                              }
+                            >
+                              Crown as winner instead
+                            </button>
+                          </div>
+                        ) : null}
+                        <MarkdownView
+                          content={
+                            latestMission.evaluations.find(
+                              (e) =>
+                                e.agentId ===
+                                (viewingAgentId ?? latestMission.winningAgentId)
+                            )?.fullOutput || latestMission.deliverableMarkdown
                           }
-                        >
-                          Crown as winner instead
-                        </button>
-                      </div>
-                    ) : null}
-                    <MarkdownView
-                      content={
-                        latestMission.evaluations.find(
-                          (e) =>
-                            e.agentId ===
-                            (viewingAgentId ?? latestMission.winningAgentId)
-                        )?.fullOutput || latestMission.deliverableMarkdown
-                      }
-                    />
+                        />
+                      </>
+                    )}
                   </div>
 
                   <div className="proof-bar mono">

@@ -25,10 +25,17 @@ npx wrangler deploy
 ```
 (`npm run build` runs `npm --prefix web install --include=dev && npm --prefix web run build && rm -rf dist && cp -r web/dist dist`.)
 
-## Recent Fixes (2026-12-06)
-1. **Fixed truncated specialist outputs**: Raised `max_tokens` in `worker/index.ts` from `900` to `2400` (and `2600`–`2800` for Deep Reflexion / Pro Tournament synthesis passes).
-2. **Removed 1,800-char judge blindfold**: `judgeCompetingOutputs` now reads up to `12,000` characters of each specialist output instead of slicing at `1,800`.
-3. **Added truncation detection & completeness guard**: `isLikelyTruncated()` checks `finish_reason === "length"`, unclosed code fences, dangling connectors/punctuation, and unfinished prose lines. The judge rubric explicitly penalizes truncated/incomplete responses (`<= 62`), and a hard post-judge guard prevents a cut-off answer from ever beating a complete one (including in fallback scoring and refinement passes).
+## Recent Fixes & Features (2026-12-06)
+1. **Live App Evolution Mode (`mode: "app"`)**:
+   - Studio defaults to **Live App Builder** (with 1-click toggle to **Strategy & Research**).
+   - Two mutated frontend builders (`TextGrad-Gradient` vs `MAP-Elites-Crossover`) race to build two competing self-contained HTML5/CSS/JS apps (`max_tokens: 4000`).
+   - `AppPreviewArena.tsx` renders both apps **live side-by-side** in sandboxed `<iframe>`s (`allow-scripts allow-downloads allow-modals allow-forms`), plus Focus Preview, Inspect HTML/JS, Open Fullscreen, and Download `.html`.
+   - **Iterative Gen-2+ Evolution**: Users can enter an upgrade instruction right below the winning app to breed Gen N+1 directly from the winning app's HTML + agent DNA (`previousAppCode`).
+   - **Human Override RLHF**: Clicking "Crown winner" updates the crowned agent's `lastCritique` so the next generation inherits human preference.
+2. **Fixed truncated outputs & blind judge**:
+   - Raised `max_tokens` (`2400` text / `4000` app / up to `4200` synthesis).
+   - Removed the `1,800`-char judge slice (now reads up to `12,000` chars).
+   - Added `isLikelyTruncated()` and `extractHtmlApp()` completeness guards so truncated/incomplete outputs can never beat a complete one.
 
 ## Next Ideas / Open Threads
 - Feed human overrides ("Crown as winner instead") directly into `lastCritique` / next-generation TextGrad gradients so human preference actively steers evolution.

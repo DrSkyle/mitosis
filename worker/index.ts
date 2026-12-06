@@ -31,6 +31,8 @@ interface RunRequestBody {
   nextAgentId: number;
   nextMissionId: number;
   prompt: string;
+  mode?: "app" | "text";
+  previousAppCode?: string;
   category?: string;
   privateMode?: boolean;
   budgetUsdc: number;
@@ -39,6 +41,30 @@ interface RunRequestBody {
   byokApiKey?: string;
   byokBaseUrl?: string;
   byokModel?: string;
+}
+
+const APP_OUTPUT_CONTRACT =
+  "OUTPUT CONTRACT: Return ONLY a single complete, self-contained HTML5 document starting with <!DOCTYPE html> and ending with </html>. Include all CSS inside <style> and all JavaScript inside <script>. Do NOT wrap in markdown code fences and do NOT add commentary outside the HTML. Zero external CDN dependencies, zero alert()/prompt() popups, responsive layout, clean modern typography, realistic pre-loaded sample data, and real interactive working controls.";
+
+function extractHtmlApp(raw: string): { html: string; isComplete: boolean } {
+  let cleaned = raw.trim();
+  const fenced = cleaned.match(/```(?:html)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    cleaned = fenced[1].trim();
+  }
+  const docStart = cleaned.search(/<!doctype\s+html|<html[\s>]/i);
+  if (docStart >= 0) {
+    cleaned = cleaned.slice(docStart);
+  }
+  const docEnd = cleaned.search(/<\/html>/i);
+  const hasClosingHtml = docEnd >= 0;
+  if (hasClosingHtml) {
+    cleaned = cleaned.slice(0, docEnd + "</html>".length);
+  }
+  const hasOpeningHtml = /<html[\s>]/i.test(cleaned);
+  const hasBody = /<body[\s>]/i.test(cleaned) && /<\/body>/i.test(cleaned);
+  const isComplete = hasOpeningHtml && hasClosingHtml && hasBody;
+  return { html: cleaned.trim(), isComplete };
 }
 
 interface StoredBlob {
@@ -319,24 +345,38 @@ async function evolveChildGenomes(
   parent: ParentSnapshot,
   missionPrompt: string,
   env: Env,
-  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+  byok?: { apiKey?: string; baseUrl?: string; model?: string },
+  mode: "app" | "text" = "text"
 ): Promise<[MutatedSpec, MutatedSpec]> {
   const nextGen = parent.generation + 1;
-  const mutatorSystem =
-    'You are an evolutionary prompt-optimization engine implementing TextGrad (critique-guided gradient mutation) and MAP-Elites (novelty crossover). Given a parent agent system prompt, its prior critique, and a user mission, synthesize TWO genuinely distinct mutated child agent system prompts. Respond ONLY with valid JSON: {"childA":{"name":"short codename","role":"3-5 word specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact change made to parent prompt","systemPrompt":"full evolved system prompt (60-110 words)"},"childB":{"name":"short codename","role":"3-5 word contrasting specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact novelty crossover injected","systemPrompt":"full evolved system prompt (60-110 words)"}}.';
+  const isAppMode = mode === "app";
+
+  const mutatorSystem = isAppMode
+    ? 'You are an evolutionary product-engineering engine implementing TextGrad and MAP-Elites. Given a parent agent, its prior critique, and an app request, synthesize TWO genuinely contrasting frontend product engineer personas who will each build a complete, runnable single-file HTML/CSS/JS web app. childA (TextGrad-Gradient) should prioritize ultra-crisp functional craft, clean light/editorial UI, and zero-friction UX. childB (MAP-Elites-Crossover) should explore a bold contrasting visual aesthetic (e.g. sleek dark studio, tactile cockpit, or data-rich visual layout) with a creative UX twist. Respond ONLY with valid JSON: {"childA":{"name":"short codename","role":"3-5 word builder title","mutationThesis":"one crisp sentence","mutationDiff":"exact engineering/UX refinement","systemPrompt":"full evolved builder system prompt (60-110 words)"},"childB":{"name":"short codename","role":"3-5 word contrasting builder title","mutationThesis":"one crisp sentence","mutationDiff":"exact aesthetic/UX crossover injected","systemPrompt":"full evolved builder system prompt (60-110 words)"}}.'
+    : 'You are an evolutionary prompt-optimization engine implementing TextGrad (critique-guided gradient mutation) and MAP-Elites (novelty crossover). Given a parent agent system prompt, its prior critique, and a user mission, synthesize TWO genuinely distinct mutated child agent system prompts. Respond ONLY with valid JSON: {"childA":{"name":"short codename","role":"3-5 word specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact change made to parent prompt","systemPrompt":"full evolved system prompt (60-110 words)"},"childB":{"name":"short codename","role":"3-5 word contrasting specialist title","mutationThesis":"one crisp sentence","mutationDiff":"exact novelty crossover injected","systemPrompt":"full evolved system prompt (60-110 words)"}}.';
 
   const mutatorUser = [
     `Parent Agent: ${parent.name} (Gen ${parent.generation}, Role: ${parent.role})`,
     `Parent System Prompt: ${parent.systemPrompt}`,
     parent.lastCritique
       ? `Prior Generation Judge Gradient (fix this weakness in childA): ${parent.lastCritique}`
-      : `Prior Generation Judge Gradient: Maximize concrete specificity, eliminate generic advice, and force structured decision-ready output.`,
+      : isAppMode
+        ? `Prior Generation Judge Gradient: Build a complete, bug-free, deeply interactive single-file HTML5 app with polished visual hierarchy and zero placeholder stubs.`
+        : `Prior Generation Judge Gradient: Maximize concrete specificity, eliminate generic advice, and force structured decision-ready output.`,
     `Target Mission: ${missionPrompt}`,
-    `Create childA using TextGrad-Gradient (refining the parent prompt to eliminate weaknesses) and childB using MAP-Elites-Crossover (injecting an adversarial or first-principles cognitive strategy).`,
+    isAppMode
+      ? `Create childA using TextGrad-Gradient (clean, fast, high-craft precision web app builder) and childB using MAP-Elites-Crossover (bold, expressive, contrasting aesthetic and interactive twist).`
+      : `Create childA using TextGrad-Gradient (refining the parent prompt to eliminate weaknesses) and childB using MAP-Elites-Crossover (injecting an adversarial or first-principles cognitive strategy).`,
   ].join("\n\n");
 
+  const withContract = (sp: string) =>
+    isAppMode ? `${sp}\n\n${APP_OUTPUT_CONTRACT}` : sp;
+
   try {
-    const { text } = await runRealLlm(mutatorSystem, mutatorUser, env, byok);
+    const { text } = await runRealLlm(mutatorSystem, mutatorUser, env, byok, {
+      maxTokens: 1200,
+      temperature: 0.7,
+    });
     const match = text.match(/\{[\s\S]*\}/);
     if (match) {
       const parsed = JSON.parse(match[0]) as {
@@ -346,34 +386,73 @@ async function evolveChildGenomes(
       if (parsed.childA?.systemPrompt && parsed.childB?.systemPrompt) {
         return [
           {
-            name: `${(parsed.childA.name || "GradOpt").replace(/\s+/g, "")}-G${nextGen}A`,
-            role: parsed.childA.role || "Gradient-Refined Specialist",
+            name: `${(parsed.childA.name || (isAppMode ? "CraftUI" : "GradOpt")).replace(/\s+/g, "")}-G${nextGen}A`,
+            role:
+              parsed.childA.role ||
+              (isAppMode ? "Precision App Architect" : "Gradient-Refined Specialist"),
             operator: "TextGrad-Gradient",
             mutationThesis:
               parsed.childA.mutationThesis ||
-              "Applies critique-guided gradient refinement to tighten the parent prompt.",
+              (isAppMode
+                ? "Refines UX ergonomics and state reliability for a crisp, zero-friction web app."
+                : "Applies critique-guided gradient refinement to tighten the parent prompt."),
             mutationDiff:
               parsed.childA.mutationDiff ||
-              "Tightened specificity constraints and structured output rubric from parent DNA.",
-            systemPrompt: parsed.childA.systemPrompt,
+              (isAppMode
+                ? "Tightened layout hierarchy, responsive controls, and complete interactive state."
+                : "Tightened specificity constraints and structured output rubric from parent DNA."),
+            systemPrompt: withContract(parsed.childA.systemPrompt),
           },
           {
-            name: `${(parsed.childB.name || "Novelty").replace(/\s+/g, "")}-G${nextGen}B`,
-            role: parsed.childB.role || "Novelty Crossover Specialist",
+            name: `${(parsed.childB.name || (isAppMode ? "StudioFX" : "Novelty")).replace(/\s+/g, "")}-G${nextGen}B`,
+            role:
+              parsed.childB.role ||
+              (isAppMode ? "Expressive Interactive Builder" : "Novelty Crossover Specialist"),
             operator: "MAP-Elites-Crossover",
             mutationThesis:
               parsed.childB.mutationThesis ||
-              "Injects adversarial first-principles inversion to explore a new Quality-Diversity niche.",
+              (isAppMode
+                ? "Explores a bold contrasting dark-studio interface with rich visual feedback."
+                : "Injects adversarial first-principles inversion to explore a new Quality-Diversity niche."),
             mutationDiff:
               parsed.childB.mutationDiff ||
-              "Crossed parent DNA with adversarial stress-testing and counter-example synthesis.",
-            systemPrompt: parsed.childB.systemPrompt,
+              (isAppMode
+                ? "Crossed parent DNA with bold high-contrast studio design and tactile interactions."
+                : "Crossed parent DNA with adversarial stress-testing and counter-example synthesis."),
+            systemPrompt: withContract(parsed.childB.systemPrompt),
           },
         ];
       }
     }
   } catch {
     // Fall back to deterministic evolutionary operators if JSON parse fails
+  }
+
+  if (isAppMode) {
+    return [
+      {
+        name: `CraftUI-G${nextGen}A`,
+        role: "Precision App Architect",
+        operator: "TextGrad-Gradient",
+        mutationThesis:
+          "Builds an ultra-clean, light editorial interactive web app focused on clarity and rock-solid UX.",
+        mutationDiff: `Inherited Gen-${parent.generation} DNA + enforced clean light Swiss UI, responsive layout, and complete state logic.`,
+        systemPrompt: withContract(
+          `You are a senior frontend product engineer. Design a crisp, light-mode editorial web app with sharp typography, subtle borders, generous spacing, intuitive interactive controls, and realistic pre-loaded data.`
+        ),
+      },
+      {
+        name: `StudioFX-G${nextGen}B`,
+        role: "Expressive Interactive Builder",
+        operator: "MAP-Elites-Crossover",
+        mutationThesis:
+          "Builds a bold, high-contrast dark studio web app with rich visual feedback and power-user touches.",
+        mutationDiff: `Crossed Gen-${parent.generation} DNA + injected sleek dark cockpit theme, live micro-animations, and keyboard shortcuts.`,
+        systemPrompt: withContract(
+          `You are an inventive creative technologist. Design a bold, sleek dark-mode interactive web app with vibrant accent highlights, crisp live visual feedback, keyboard shortcuts, and delightful micro-interactions.`
+        ),
+      },
+    ];
   }
 
   return [
@@ -415,13 +494,16 @@ async function judgeCompetingOutputs(
   outputB: string,
   env: Env,
   byok?: { apiKey?: string; baseUrl?: string; model?: string },
-  truncatedFlags?: [boolean, boolean]
+  truncatedFlags?: [boolean, boolean],
+  mode: "app" | "text" = "text"
 ): Promise<JudgeVerdict> {
   const isTruncA = truncatedFlags?.[0] ?? isLikelyTruncated(outputA);
   const isTruncB = truncatedFlags?.[1] ?? isLikelyTruncated(outputB);
 
   const judgeSystem =
-    'You are an impartial, strict AI evolutionary judge (PromptBreeder / TextGrad rubric). Score two specialist responses 1-100 on: (1) completeness and finish (did it finish all requested sections cleanly without cutting off?), (2) specificity and actionability, (3) depth, and (4) real-world usefulness. CRITICAL RULE: A response that is cut off mid-sentence, truncated, or missing requested sections MUST be heavily penalized (score <= 62) and MUST NOT beat a complete response. Do not reward bloated or fabricated vanity metrics over a complete, coherent, executable answer. Also produce a 1-sentence textual gradient ("nextGenGradient") telling the next generation how to beat the winner. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
+    mode === "app"
+      ? 'You are an impartial, strict frontend product & code judge (PromptBreeder / TextGrad rubric). Score two competing single-file HTML/CSS/JS web apps 1-100 on: (1) runnable completeness (valid closed HTML/CSS/JS, zero truncation, zero TODO/placeholder stubs), (2) real interactive functionality solving the user request, and (3) visual craft & UX polish. CRITICAL RULE: An app that is truncated, missing </html>, or broken MUST be heavily penalized (score <= 62) and MUST NOT beat a complete runnable app. Also produce a 1-sentence textual gradient ("nextGenGradient") telling Gen+1 how to upgrade the winning app. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.'
+      : 'You are an impartial, strict AI evolutionary judge (PromptBreeder / TextGrad rubric). Score two specialist responses 1-100 on: (1) completeness and finish (did it finish all requested sections cleanly without cutting off?), (2) specificity and actionability, (3) depth, and (4) real-world usefulness. CRITICAL RULE: A response that is cut off mid-sentence, truncated, or missing requested sections MUST be heavily penalized (score <= 62) and MUST NOT beat a complete response. Do not reward bloated or fabricated vanity metrics over a complete, coherent, executable answer. Also produce a 1-sentence textual gradient ("nextGenGradient") telling the next generation how to beat the winner. Respond ONLY with valid JSON: {"winnerIndex": 0 or 1, "scoreA": number, "scoreB": number, "critiqueA": "one crisp sentence", "critiqueB": "one crisp sentence", "nextGenGradient": "one concrete improvement instruction for Gen+1"}.';
 
   const statusA = isTruncA ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
   const statusB = isTruncB ? "TRUNCATED / CUT OFF MID-SENTENCE" : "COMPLETE";
@@ -525,7 +607,9 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const baseAgentId = Number(body.nextAgentId || 2);
     const sponsorWallet =
       body.sponsorWallet || "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860";
-    const domain = (body.category || "general").toLowerCase();
+    const mode: "app" | "text" = body.mode === "app" ? "app" : "text";
+    const previousAppCode = body.previousAppCode?.trim();
+    const domain = (body.category || (mode === "app" ? "app-builder" : "general")).toLowerCase();
     const byok = {
       apiKey: body.byokApiKey,
       baseUrl: body.byokBaseUrl,
@@ -533,7 +617,13 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     };
 
     // 0. Real LLM Genetic Mutation (TextGrad-Gradient vs MAP-Elites-Crossover)
-    const specs = await evolveChildGenomes(parent, body.prompt.trim(), env, byok);
+    const specs = await evolveChildGenomes(
+      parent,
+      body.prompt.trim(),
+      env,
+      byok,
+      mode
+    );
     const createdAt = new Date().toISOString();
     const isPrivate = body.privateMode !== false;
 
@@ -541,6 +631,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       {
         schema: "mitosis.mission.v1",
         missionId,
+        mode,
         domain,
         parentAgentId: parent.id,
         budgetUsdc,
@@ -554,6 +645,15 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const sealedMission = isPrivate
       ? await encryptForWalrus(rawMissionJson)
       : null;
+
+    const specialistUserPrompt =
+      mode === "app" && previousAppCode
+        ? `Upgrade and evolve this existing winning web app based on the user's new instruction.\n\nUser Upgrade Instruction:\n${body.prompt.trim()}\n\nCurrent Winning App HTML:\n${previousAppCode.slice(0, 14000)}\n\n${APP_OUTPUT_CONTRACT}`
+        : mode === "app"
+          ? `Build a complete, genuinely useful, interactive single-file web application for this request:\n\n${body.prompt.trim()}\n\n${APP_OUTPUT_CONTRACT}`
+          : body.prompt.trim();
+
+    const specialistMaxTokens = mode === "app" ? 4000 : 2400;
 
     // 1. Run BOTH evolved AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
     const [missionBlobRaw, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
@@ -604,8 +704,12 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         "application/json",
         env
       ),
-      runRealLlm(specs[0].systemPrompt, body.prompt.trim(), env, byok),
-      runRealLlm(specs[1].systemPrompt, body.prompt.trim(), env, byok),
+      runRealLlm(specs[0].systemPrompt, specialistUserPrompt, env, byok, {
+        maxTokens: specialistMaxTokens,
+      }),
+      runRealLlm(specs[1].systemPrompt, specialistUserPrompt, env, byok, {
+        maxTokens: specialistMaxTokens,
+      }),
     ]);
 
     const missionBlob: StoredBlob = { ...missionBlobRaw, encrypted: isPrivate };
@@ -630,8 +734,16 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       createdAt,
     }));
 
-    const outputs = [runA.text, runB.text];
-    const truncatedFlags: [boolean, boolean] = [runA.truncated, runB.truncated];
+    const extractedA = mode === "app" ? extractHtmlApp(runA.text) : null;
+    const extractedB = mode === "app" ? extractHtmlApp(runB.text) : null;
+    const outputs = [
+      extractedA ? extractedA.html : runA.text,
+      extractedB ? extractedB.html : runB.text,
+    ];
+    const truncatedFlags: [boolean, boolean] = [
+      mode === "app" ? !extractedA?.isComplete : runA.truncated,
+      mode === "app" ? !extractedB?.isComplete : runB.truncated,
+    ];
 
     // 2. Real AI Judge evaluates both outputs head-to-head and produces nextGenGradient
     const verdict = await judgeCompetingOutputs(
@@ -642,7 +754,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       outputs[1],
       env,
       byok,
-      truncatedFlags
+      truncatedFlags,
+      mode
     );
 
     const winnerIdx = verdict.winnerIndex;
@@ -656,13 +769,20 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       computeTier = "Pro Tournament (2 Specialists + Judge + Red-Team Synthesis Pass)";
       try {
         const synthesis = await runRealLlm(
-          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, complete, well-finished final Markdown report.`,
-          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Answer:\n${outputs[winnerIdx]}\n\nRival Specialist Answer:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
+          mode === "app"
+            ? `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival app builder. Perform a Deep Synthesis & Polish pass: merge the best UX/feature ideas from the rival app, fix every flaw identified by the Judge, and return a complete, bug-free, upgraded single-file HTML5 app.`
+            : `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, complete, well-finished final Markdown report.`,
+          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: 2800, temperature: 0.6 }
+          { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5 }
         );
-        if (!synthesis.truncated || truncatedFlags[winnerIdx]) {
+        if (mode === "app") {
+          const ext = extractHtmlApp(synthesis.text);
+          if (ext.isComplete || truncatedFlags[winnerIdx]) {
+            finalDeliverable = ext.html;
+          }
+        } else if (!synthesis.truncated || truncatedFlags[winnerIdx]) {
           finalDeliverable = synthesis.text;
         }
       } catch {
@@ -672,13 +792,20 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       computeTier = "Deep Reflexion (2 Specialists + Judge + Reflexion Refinement Pass)";
       try {
         const refined = await runRealLlm(
-          `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean, complete Markdown.`,
+          mode === "app"
+            ? `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Perform a Reflexion polish pass: directly address the Judge's improvement gradient to elevate visual polish, responsiveness, and interactive reliability in a complete single-file HTML5 app.`
+            : `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean, complete Markdown.`,
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: 2600, temperature: 0.6 }
+          { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5 }
         );
-        if (!refined.truncated || truncatedFlags[winnerIdx]) {
+        if (mode === "app") {
+          const ext = extractHtmlApp(refined.text);
+          if (ext.isComplete || truncatedFlags[winnerIdx]) {
+            finalDeliverable = ext.html;
+          }
+        } else if (!refined.truncated || truncatedFlags[winnerIdx]) {
           finalDeliverable = refined.text;
         }
       } catch {
@@ -741,7 +868,11 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
 
     const deliverableBlobRaw = await publishToWalrus(
       sealedDeliverable ? sealedDeliverable.sealedJson : deliverableMarkdown,
-      sealedDeliverable ? "application/json" : "text/markdown",
+      sealedDeliverable
+        ? "application/json"
+        : mode === "app"
+          ? "text/html"
+          : "text/markdown",
       env
     );
     const deliverableBlob: StoredBlob = {
@@ -755,6 +886,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       spawnedChildren,
       mission: {
         id: missionId,
+        mode,
         parentAgentId: parent.id,
         domain,
         computeTier,

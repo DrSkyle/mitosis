@@ -147,7 +147,7 @@ export async function ensureGenesisAgent(): Promise<AgentNode> {
     role: "Genesis Coordinator",
     mutationThesis: genesisDna.mutationThesis,
     systemPrompt: genesisDna.systemPrompt,
-    creatorWallet: "0x0000000000000000000000000000000000000001",
+    creatorWallet: "0xaE4f2639458a4b3B45625a12d6Eb9A53a21E1860",
     dnaBlob,
     wins: 0,
     totalEarnedUsdc: 0,

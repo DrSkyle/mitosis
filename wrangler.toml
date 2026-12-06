@@ -1,6 +1,11 @@
 name = "mitosis-deevilabs"
-pages_build_output_dir = "dist"
+main = "worker/index.ts"
 compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
 
 [vars]
 WALRUS_PUBLISHER_URL = "https://publisher.walrus-testnet.walrus.space"

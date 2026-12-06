@@ -118,7 +118,7 @@ function computeEloUpdate(
 }
 
 const APP_OUTPUT_CONTRACT =
-  "OUTPUT CONTRACT: Return ONLY a single complete, self-contained HTML5 document starting with <!DOCTYPE html> and ending with </html>. Include all CSS inside <style> and all JavaScript inside <script>. Do NOT wrap in markdown code fences and do NOT add commentary outside the HTML. HUMAN-CRAFT TASTE: Avoid generic AI slop (no cliché neon-purple-on-black gradients, no lorem ipsum, no TODO placeholders, no alert()/prompt() popups). Use cohesive human-grade typography, restrained spacing, high-contrast hierarchy, zero external CDN dependencies, realistic pre-loaded data, and genuinely working interactive controls.";
+  "OUTPUT CONTRACT: Return ONLY a single complete, self-contained HTML5 document starting with <!DOCTYPE html> and ending with </html>. Include all CSS inside <style> and all JavaScript inside <script>. Do NOT wrap in markdown code fences and do NOT add commentary outside the HTML. HUMAN-CRAFT UI BAR: Build a genuinely polished, modern 2026 web app (think Linear / Stripe / Apple Notes craft). NEVER output bare-bones 1998 HTML, NEVER hardcode dummy 'Task 1 / Task 2 / Task 3' lists without a working Add + Delete input, NEVER leave raw unstyled browser inputs or missing primary action buttons (e.g. Start/Pause/Reset must be prominent above the fold). Use CSS custom properties (:root), refined system font stack, custom styled buttons/toggles/inputs, clean flexbox/grid spacing, at least one crisp inline SVG visual (progress ring, chart, or icon set), realistic human starter data, keyboard shortcuts, and zero external CDN dependencies or alert()/prompt() popups.";
 
 function extractHtmlApp(raw: string): { html: string; isComplete: boolean } {
   let cleaned = raw.trim();
@@ -305,7 +305,7 @@ async function runRealLlm(
   userPrompt: string,
   env: Env,
   byok?: { apiKey?: string; baseUrl?: string; model?: string },
-  options?: { maxTokens?: number; temperature?: number }
+  options?: { maxTokens?: number; temperature?: number; preferCoder?: boolean }
 ): Promise<{ text: string; engine: string; truncated: boolean }> {
   const apiKey = byok?.apiKey?.trim() || env.LLM_API_KEY?.trim();
   const baseUrl = (
@@ -359,34 +359,63 @@ async function runRealLlm(
     }
   }
 
-  // 2. Use built-in Cloudflare Workers AI (Llama 3.3 70B — zero API key required!)
+  // 2. Use built-in Cloudflare Workers AI (Qwen 2.5 Coder 32B for apps, Llama 3.3 70B for reasoning)
   if (env.AI) {
-    const cfModels = [
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "@cf/meta/llama-3.1-8b-instruct",
-    ];
+    const cfModels = options?.preferCoder
+      ? [
+          {
+            id: "@cf/qwen/qwen2.5-coder-32b-instruct",
+            label: "Qwen 2.5 Coder 32B (Cloudflare AI)",
+            cap: 3200,
+          },
+          {
+            id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            label: "Llama 3.3 70B (Cloudflare AI)",
+            cap: 3072,
+          },
+          {
+            id: "@cf/meta/llama-3.1-8b-instruct",
+            label: "Llama 3.1 8B (Cloudflare AI)",
+            cap: 2048,
+          },
+        ]
+      : [
+          {
+            id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            label: "Llama 3.3 70B (Cloudflare AI)",
+            cap: 3072,
+          },
+          {
+            id: "@cf/qwen/qwen2.5-coder-32b-instruct",
+            label: "Qwen 2.5 Coder 32B (Cloudflare AI)",
+            cap: 3072,
+          },
+          {
+            id: "@cf/meta/llama-3.1-8b-instruct",
+            label: "Llama 3.1 8B (Cloudflare AI)",
+            cap: 2048,
+          },
+        ];
     for (const cfModel of cfModels) {
       try {
-        const result = await env.AI.run(cfModel, {
+        const result = await env.AI.run(cfModel.id, {
           messages: [
             { role: "system", content: systemPrompt },
             { role: "user", content: userPrompt },
           ],
-          max_tokens: maxTokens,
+          max_tokens: Math.min(maxTokens, cfModel.cap),
           temperature,
         });
         if (result?.response?.trim()) {
           const text = result.response.trim();
           return {
             text,
-            engine: cfModel.includes("70b")
-              ? "Llama 3.3 70B (Cloudflare AI)"
-              : "Llama 3.1 8B (Cloudflare AI)",
+            engine: cfModel.label,
             truncated: isLikelyTruncated(text),
           };
         }
       } catch {
-        // Try smaller fallback model
+        // Try next fallback model
       }
     }
   }
@@ -858,6 +887,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         ),
         runRealLlm(directSystem, specialistUserPrompt, env, byok, {
           maxTokens: specialistMaxTokens,
+          preferCoder: mode === "app",
         }),
       ]);
       const missionBlob: StoredBlob = { ...missionBlobRaw, encrypted: isPrivate };
@@ -1023,9 +1053,11 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       ),
       runRealLlm(specs[0].systemPrompt, specialistUserPrompt, env, byok, {
         maxTokens: specialistMaxTokens,
+        preferCoder: mode === "app",
       }),
       runRealLlm(specs[1].systemPrompt, specialistUserPrompt, env, byok, {
         maxTokens: specialistMaxTokens,
+        preferCoder: mode === "app",
       }),
     ]);
 
@@ -1097,7 +1129,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5 }
+          { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5, preferCoder: mode === "app" }
         );
         if (mode === "app") {
           const ext = extractHtmlApp(synthesis.text);
@@ -1120,7 +1152,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5 }
+          { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5, preferCoder: mode === "app" }
         );
         if (mode === "app") {
           const ext = extractHtmlApp(refined.text);

@@ -82,6 +82,23 @@ interface SkillGenePoolProps {
   onToggleSkill: (id: string) => void;
   onAddSkill: (skill: Omit<SkillGene, "id" | "runs" | "wins" | "avgScore">) => void;
   onRemoveSkill: (id: string) => void;
+  onThompsonSelect?: () => void;
+}
+
+function downloadAaifSkillMd(skill: SkillGene) {
+  const slug = skill.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48);
+  const md = `---\nname: ${slug || "mitosis-skill"}\ndescription: ${skill.content.replace(/\n+/g, " ").slice(0, 180)}\n---\n\n# ${skill.name}\n\n${skill.content}\n`;
+  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${slug || "skill"}-SKILL.md`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export function SkillGenePool({
@@ -89,6 +106,7 @@ export function SkillGenePool({
   onToggleSkill,
   onAddSkill,
   onRemoveSkill,
+  onThompsonSelect,
 }: SkillGenePoolProps) {
   const [openAdd, setOpenAdd] = useState(false);
   const [name, setName] = useState("");
@@ -149,6 +167,15 @@ export function SkillGenePool({
             which skills actually win matches and curates the top performers.
           </span>
           <div className="preset-row">
+            {onThompsonSelect ? (
+              <button
+                type="button"
+                className="preset-btn preset-btn--active"
+                onClick={onThompsonSelect}
+              >
+                Thompson Sample Top 2
+              </button>
+            ) : null}
             <button
               type="button"
               className="preset-btn"
@@ -222,11 +249,18 @@ export function SkillGenePool({
                   <div className="skill-chip-meta mono">
                     {winRate !== null ? (
                       <span>
-                        {winRate}% win · avg {skill.avgScore}
+                        {winRate}% win · avg {skill.avgScore} · β({skill.wins + 1},{Math.max(1, skill.runs - skill.wins + 1)})
                       </span>
                     ) : (
-                      <span>New gene</span>
+                      <span>New gene · β(1,1)</span>
                     )}
+                    <button
+                      type="button"
+                      className="blob-button mono"
+                      onClick={() => downloadAaifSkillMd(skill)}
+                    >
+                      SKILL.md ↓
+                    </button>
                     {skill.source !== "curated" ? (
                       <button
                         type="button"

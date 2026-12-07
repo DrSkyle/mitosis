@@ -69,6 +69,7 @@ interface AgentNode {
   mutationDiff?: string;
   mutationStrategy?: string;
   splicedSkillIds?: string[];
+  phenotype?: number[];
   systemPrompt: string;
   lastCritique?: string;
   creatorWallet: Address;
@@ -116,6 +117,7 @@ interface MissionRecord {
   sponsorWallet: Address;
   missionBlob: MorseStoredBlob;
   deliverableBlob: MorseStoredBlob;
+  quiltBlob?: MorseStoredBlob;
   deliverableMarkdown: string;
   winningAgentId: number;
   prunedAgentIds: number[];
@@ -522,6 +524,45 @@ export function App() {
 
   const handleRemoveSkill = (id: string) => {
     setSkills((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  // Beta-Bernoulli Thompson Sampling via Gamma draws (Marsaglia-Tsang)
+  const sampleGamma = (shape: number): number => {
+    if (shape < 1) {
+      return sampleGamma(shape + 1) * Math.pow(Math.random(), 1 / shape);
+    }
+    const d = shape - 1 / 3;
+    const c = 1 / Math.sqrt(9 * d);
+    while (true) {
+      let x = 0;
+      let v = 0;
+      do {
+        const u1 = Math.max(1e-7, Math.random());
+        const u2 = Math.random();
+        x = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        v = 1 + c * x;
+      } while (v <= 0);
+      v = v * v * v;
+      const u = Math.random();
+      if (u < 1 - 0.0331 * x * x * x * x) return d * v;
+      if (Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
+    }
+  };
+
+  const handleThompsonSelect = () => {
+    setSkills((prev) => {
+      const scored = prev.map((s) => {
+        const alpha = Math.max(1, s.wins + 1);
+        const beta = Math.max(1, s.runs - s.wins + 1);
+        const g1 = sampleGamma(alpha);
+        const g2 = sampleGamma(beta);
+        const sample = g1 / (g1 + g2);
+        return { id: s.id, sample };
+      });
+      scored.sort((a, b) => b.sample - a.sample);
+      const topIds = new Set(scored.slice(0, 2).map((x) => x.id));
+      return prev.map((s) => ({ ...s, active: topIds.has(s.id) }));
+    });
   };
 
   useEffect(() => {
@@ -959,6 +1000,33 @@ export function App() {
     return true;
   });
 
+  // Dominated Novelty Search (DNS) local competition fitness in 5D phenotype space
+  const computeDnsBadge = (agent: AgentNode): string | null => {
+    if (!agent.phenotype || agent.phenotype.length === 0) return null;
+    const fit = agent.tsConservative ?? 0;
+    const fitter = agents.filter(
+      (o) =>
+        o.id !== agent.id &&
+        o.phenotype &&
+        o.phenotype.length === agent.phenotype!.length &&
+        (o.tsConservative ?? 0) > fit
+    );
+    if (fitter.length === 0) return "DNS Pareto Apex";
+    const dists = fitter
+      .map((o) => {
+        let sum = 0;
+        for (let i = 0; i < agent.phenotype!.length; i++) {
+          const diff = agent.phenotype![i] - o.phenotype![i];
+          sum += diff * diff;
+        }
+        return Math.sqrt(sum);
+      })
+      .sort((a, b) => a - b)
+      .slice(0, 3);
+    const meanDist = dists.reduce((a, b) => a + b, 0) / dists.length;
+    return `DNS +${meanDist.toFixed(2)}`;
+  };
+
   const generations = Array.from(
     new Set(filteredAgents.map((a) => a.generation))
   ).sort((a, b) => a - b);
@@ -1372,6 +1440,7 @@ export function App() {
                     onToggleSkill={handleToggleSkill}
                     onAddSkill={handleAddSkill}
                     onRemoveSkill={handleRemoveSkill}
+                    onThompsonSelect={handleThompsonSelect}
                   />
 
                   <details className="byok-details">
@@ -1677,39 +1746,71 @@ export function App() {
                     )}
                   </div>
 
-                  <div className="proof-bar mono">
-                    <span>
-                      Charged: {latestMission.actualCostUsdc ?? latestMission.budgetUsdc} USDC
-                      {latestMission.refundedUsdc && latestMission.refundedUsdc > 0
-                        ? ` (${latestMission.refundedUsdc} USDC unspent/refunded)`
-                        : ""}{" "}
-                      · Winner {latestMission.payouts.winnerUsdc} / Parent{" "}
-                      {latestMission.payouts.parentRoyaltyUsdc}
-                      {latestMission.payouts.grandparentRoyaltyUsdc > 0
-                        ? ` / Grandparent ${latestMission.payouts.grandparentRoyaltyUsdc}`
-                        : ""}{" "}
-                      USDC
-                    </span>
-                    <button
-                      type="button"
-                      className="blob-button mono"
-                      onClick={() =>
-                        void handleInspectBlob(latestMission.deliverableBlob)
-                      }
-                    >
-                      Walrus proof:{" "}
-                      {truncateBlobId(latestMission.deliverableBlob.blobId)}
-                    </button>
-                    {latestMission.arcFundingTxHash ? (
-                      <a
-                        href={`${arcTestnet.blockExplorers.default.url}/tx/${latestMission.arcFundingTxHash}`}
-                        target="_blank"
-                        rel="noreferrer"
+                  <div className="settlement-receipt mono">
+                    <div className="receipt-grid">
+                      <div className="receipt-cell">
+                        <span className="receipt-label">Max cap escrowed</span>
+                        <strong>{latestMission.budgetUsdc} USDC</strong>
+                      </div>
+                      <div className="receipt-cell">
+                        <span className="receipt-label">Fair-metered cost</span>
+                        <strong>
+                          {latestMission.actualCostUsdc ?? latestMission.budgetUsdc} USDC
+                        </strong>
+                      </div>
+                      <div className="receipt-cell">
+                        <span className="receipt-label">Unspent / refunded</span>
+                        <strong style={{ color: "var(--color-accent)" }}>
+                          {(latestMission.refundedUsdc ?? 0).toFixed(4)} USDC
+                        </strong>
+                      </div>
+                      <div className="receipt-cell">
+                        <span className="receipt-label">Lineage royalty split</span>
+                        <strong>
+                          Win {latestMission.payouts.winnerUsdc} · Par{" "}
+                          {latestMission.payouts.parentRoyaltyUsdc}
+                          {latestMission.payouts.grandparentRoyaltyUsdc > 0
+                            ? ` · GP ${latestMission.payouts.grandparentRoyaltyUsdc}`
+                            : ""}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="receipt-links">
+                      {latestMission.quiltBlob ? (
+                        <button
+                          type="button"
+                          className="blob-button mono"
+                          onClick={() =>
+                            void handleInspectBlob(latestMission.quiltBlob!)
+                          }
+                        >
+                          Walrus Quilt (v1):{" "}
+                          {truncateBlobId(latestMission.quiltBlob.blobId)}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
                         className="blob-button mono"
+                        onClick={() =>
+                          void handleInspectBlob(latestMission.deliverableBlob)
+                        }
                       >
-                        Arc tx: {truncateAddress(latestMission.arcFundingTxHash)}
-                      </a>
-                    ) : null}
+                        {latestMission.isPrivate
+                          ? "AES-256-GCM Deliverable:"
+                          : "Walrus Deliverable:"}{" "}
+                        {truncateBlobId(latestMission.deliverableBlob.blobId)}
+                      </button>
+                      {latestMission.arcFundingTxHash ? (
+                        <a
+                          href={`${arcTestnet.blockExplorers.default.url}/tx/${latestMission.arcFundingTxHash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="blob-button mono"
+                        >
+                          Arc tx: {truncateAddress(latestMission.arcFundingTxHash)}
+                        </a>
+                      ) : null}
+                    </div>
                   </div>
                 </div>
               ) : null}
@@ -1823,6 +1924,12 @@ export function App() {
                                   {agent.squad.toUpperCase()}
                                 </span>
                               ) : null}
+                              {(() => {
+                                const dns = computeDnsBadge(agent);
+                                return dns ? (
+                                  <span className="axis-pill">{dns}</span>
+                                ) : null;
+                              })()}
                             </div>
                             {parentNode ? (
                               <span className="metric-label mono">

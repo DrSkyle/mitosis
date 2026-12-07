@@ -1647,7 +1647,29 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       },
     ];
 
-    // 3. Encrypt deliverable with AES-256-GCM before publishing to Walrus (private by default)
+    // Attach 5D behavioral phenotype vector for Dominated Novelty Search (DNS)
+    const buildPhenotype = (axes: QualityAxes, outputLen: number): number[] => {
+      const conciseness = Number(
+        Math.max(0.1, Math.min(1, 1 - Math.abs(outputLen - 4500) / 12000)).toFixed(3)
+      );
+      return [
+        Number((axes.completeness / 100).toFixed(3)),
+        Number((axes.craft / 100).toFixed(3)),
+        Number((axes.functionality / 100).toFixed(3)),
+        Number((axes.novelty / 100).toFixed(3)),
+        conciseness,
+      ];
+    };
+    (spawnedChildren[0] as Record<string, unknown>).phenotype = buildPhenotype(
+      verdict.axesA,
+      outputs[0].length
+    );
+    (spawnedChildren[1] as Record<string, unknown>).phenotype = buildPhenotype(
+      verdict.axesB,
+      outputs[1].length
+    );
+
+    // 3. Encrypt deliverable with AES-256-GCM + bundle Walrus Quilt proof manifest
     const deliverableMarkdown = finalDeliverable;
     const sealedDeliverable = isPrivate
       ? await encryptForWalrus(deliverableMarkdown)
@@ -1666,6 +1688,48 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       ...deliverableBlobRaw,
       encrypted: isPrivate,
     };
+
+    const quiltManifestJson = JSON.stringify(
+      {
+        schema: "mitosis.quilt.v1",
+        missionId,
+        mode,
+        executionMode,
+        encryptedDeliverable: isPrivate,
+        arcChainId: 5042002,
+        escrowAddress:
+          env.MITOSIS_ESCROW_ADDRESS ||
+          "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B",
+        arcFundingTxHash: body.arcFundingTxHash || null,
+        metering: {
+          maxCapUsdc: budgetUsdc,
+          actualCostUsdc: metering.actualCostUsdc,
+          refundedUsdc: metering.refundedUsdc,
+          breakdown: metering.pricingBreakdown,
+        },
+        payouts: {
+          winnerUsdc,
+          genesisRoyaltyUsdc,
+          parentRoyaltyUsdc,
+          grandparentRoyaltyUsdc,
+        },
+        judgeConsensus: verdict.judgeConsensus,
+        rubricChecks: verdict.rubricChecks,
+        blobs: {
+          missionBlobId: missionBlob.blobId,
+          deliverableBlobId: deliverableBlob.blobId,
+          childDnaBlobIds: [dnaBlob0.blobId, dnaBlob1.blobId],
+        },
+        createdAt,
+      },
+      null,
+      2
+    );
+    const quiltBlob = await publishToWalrus(
+      quiltManifestJson,
+      "application/json",
+      env
+    );
 
     return Response.json({
       modelEngine: runA.engine,
@@ -1691,6 +1755,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         sponsorWallet,
         missionBlob,
         deliverableBlob,
+        quiltBlob,
         deliverableMarkdown,
         winningAgentId: spawnedChildren[winnerIdx].id,
         prunedAgentIds: [spawnedChildren[loserIdx].id],

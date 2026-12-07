@@ -25,17 +25,22 @@ npx wrangler deploy
 ```
 (`npm run build` runs `npm --prefix web install --include=dev && npm --prefix web run build && rm -rf dist && cp -r web/dist dist`.)
 
-## Recent Fixes & Features (2026-12-06)
+## Recent Fixes & Features (2026-12-06 — 2026-12-07)
 1. **Live App Evolution Mode (`mode: "app"`)**:
-   - Studio defaults to **Live App Builder** (with 1-click toggle to **Strategy & Research**).
-   - Two mutated frontend builders (`TextGrad-Gradient` vs `MAP-Elites-Crossover`) race to build two competing self-contained HTML5/CSS/JS apps (`max_tokens: 4000`).
-   - `AppPreviewArena.tsx` renders both apps **live side-by-side** in sandboxed `<iframe>`s (`allow-scripts allow-downloads allow-modals allow-forms`), plus Focus Preview, Inspect HTML/JS, Open Fullscreen, and Download `.html`.
-   - **Iterative Gen-2+ Evolution**: Users can enter an upgrade instruction right below the winning app to breed Gen N+1 directly from the winning app's HTML + agent DNA (`previousAppCode`).
-   - **Human Override RLHF**: Clicking "Crown winner" updates the crowned agent's `lastCritique` so the next generation inherits human preference.
-2. **Fixed truncated outputs & blind judge**:
-   - Raised `max_tokens` (`2400` text / `4000` app / up to `4200` synthesis).
-   - Removed the `1,800`-char judge slice (now reads up to `12,000` chars).
-   - Added `isLikelyTruncated()` and `extractHtmlApp()` completeness guards so truncated/incomplete outputs can never beat a complete one.
+   - Studio defaults to **Live App Builder** (with 1-click toggle to **Strategy & Research**) and **Mutate & Compete** vs **Direct Run (no mutation)** + interactive living-agent selector.
+   - `AppPreviewArena.tsx` renders both apps **live side-by-side** with an injected **Stage 1 Browser Telemetry Harness** (`window.onerror`, `unhandledrejection`, `console.error`, overflow-x, control count, live `MutationObserver` updates) and a live green/red **Runtime Health Strip**.
+   - **Iterative Gen-N+1 Evolution & 1-Click GEPA Repair**: Upgrade the winning app directly OR click **GEPA Repair** to feed failed DynamicRubric checks + runtime defects straight into a reflective mutation.
+2. **Cascaded Verification Judge (`worker/index.ts`)**:
+   - **Stage 1.5 Deterministic Anti-Slop & Static Audit** (`auditAppCode`) penalizing truncation, missing controls, dummy placeholders, and purple-gradient AI slop.
+   - **Stage 3 Position-Swapped Disjoint-Family PoLL + DynamicRubric**: Runs `Llama 3.3 70B` (A/B) and `Qwen 2.5 Coder 32B` (B/A) with 5 binary Pass/Fail discriminating checks, neutralizing position bias automatically and rendering the binary checklist diff in UI.
+   - **Golden Anchor Calibration**: Human overrides ("Crown winner") persist in IndexedDB (`golden_anchors_v1`) and calibrate future judge calls.
+3. **TrueSkill 2, Dominated Novelty Search (DNS), Organic Clades & Thompson Sampling**:
+   - Bayesian Gaussian **TrueSkill 2 (`μ - 3σ` conservative rank)** with telemetry bonuses and truncation dropout penalties.
+   - **5D Behavioral Phenotype + DNS Local Competition Fitness** (`DNS Pareto Apex` / `DNS +X.XX`) and **Auto-Emerge Organic Clade Speciation** (no hardcoded squads).
+   - **Skill Gene Pool** with local `.md`/`.txt` upload, **AAIF `SKILL.md` export**, 3 contrasting `DESIGN.md` taste chromosomes, and **Beta-Bernoulli Thompson Sampling** (`Thompson Sample Top 2`).
+4. **IndexedDB Persistence + Fair Metering + Walrus Quilt Receipt**:
+   - Full browser **IndexedDB** persistence (`web/src/lib/storage.ts`), Saved Missions switcher, and up to 2 parallel background jobs.
+   - Fair-compute anti-overpay metering (`actualCostUsdc` + `refundedUsdc`) displayed in a **Verifiable Arc + Walrus Quilt (`mitosis.quilt.v1`) Settlement Receipt**.
 
 ## Next Ideas / Open Threads
 - Feed human overrides ("Crown as winner instead") directly into `lastCritique` / next-generation TextGrad gradients so human preference actively steers evolution.

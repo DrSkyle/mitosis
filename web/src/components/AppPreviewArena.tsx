@@ -53,6 +53,7 @@ interface AppPreviewArenaProps {
   onDownloadHtml: (html: string, filename: string) => void;
   onCopyCode: (html: string) => void;
   onEvolveWinner: (upgradePrompt: string, winningHtml: string) => void;
+  onGepaRepair?: (diagnostics: string, winningHtml: string) => void;
 }
 
 function openHtmlInNewTab(html: string) {
@@ -84,6 +85,7 @@ export function AppPreviewArena({
   onDownloadHtml,
   onCopyCode,
   onEvolveWinner,
+  onGepaRepair,
 }: AppPreviewArenaProps) {
   const [viewMode, setViewMode] = useState<"split" | "focus" | "code">("split");
   const [upgradePrompt, setUpgradePrompt] = useState("");
@@ -333,9 +335,38 @@ export function AppPreviewArena({
         <div className="rubric-diff-box">
           <div className="rubric-diff-head">
             <strong>DynamicRubric Binary Verification</strong>
-            {judgeConsensus ? (
-              <span className="elo-pill mono">{judgeConsensus}</span>
-            ) : null}
+            <div className="preset-row">
+              {judgeConsensus ? (
+                <span className="elo-pill mono">{judgeConsensus}</span>
+              ) : null}
+              {onGepaRepair && winner?.fullOutput ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary app-crown-btn"
+                  disabled={running}
+                  onClick={() => {
+                    const winnerIsA = winner.agentId === candidates[0].agentId;
+                    const failed = rubricChecks
+                      .filter((c) => !(winnerIsA ? c.passA : c.passB))
+                      .map((c) => c.criterion);
+                    const t = telemetryMap[winner.agentId];
+                    const runtimeIssues = [
+                      ...(t?.errors || []).map((e) => `JS runtime error: ${e}`),
+                      ...(t?.overflowX ? ["Horizontal viewport overflow"] : []),
+                      ...(winner.audit?.slopFlags || []).map(
+                        (f) => `Audit flag: ${f}`
+                      ),
+                    ];
+                    const diag =
+                      [...failed, ...runtimeIssues].join("; ") ||
+                      "Tighten visual craft, interactivity, and responsiveness across all checks.";
+                    onGepaRepair(diag, winner.fullOutput || "");
+                  }}
+                >
+                  GEPA Repair → Gen {winnerGeneration + 1}
+                </button>
+              ) : null}
+            </div>
           </div>
           <div className="rubric-diff-list mono">
             {rubricChecks.map((item, idx) => (

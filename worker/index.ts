@@ -25,12 +25,23 @@ interface Env {
   LLM_MODEL?: string;
 }
 
-type SquadClade = "forge" | "atelier" | "oracle" | "sentinel";
-
 interface SkillGeneInput {
   id: string;
   name: string;
   content: string;
+}
+
+interface GoldenAnchorInput {
+  prompt: string;
+  preferred: string;
+  rejected: string;
+  reason: string;
+}
+
+interface TrueSkillRating {
+  mu: number;
+  sigma: number;
+  conservative: number;
 }
 
 interface RunRequestBody {
@@ -41,8 +52,10 @@ interface RunRequestBody {
   prompt: string;
   mode?: "app" | "text";
   executionMode?: "mutate" | "direct";
-  squad?: SquadClade;
+  squad?: string;
   activeSkills?: SkillGeneInput[];
+  goldenAnchors?: GoldenAnchorInput[];
+  gepaDiagnostics?: string;
   previousAppCode?: string;
   category?: string;
   privateMode?: boolean;
@@ -86,34 +99,113 @@ function computeFairCostUsdc(params: {
   return { actualCostUsdc, refundedUsdc, pricingBreakdown };
 }
 
-const SQUAD_PREFIX: Record<SquadClade, string> = {
-  forge: "Forge",
-  atelier: "Atelier",
-  oracle: "Oracle",
-  sentinel: "Sentinel",
-};
+function sanitizeCladeName(raw?: string, fallback = "Emergent"): string {
+  if (!raw || raw.toLowerCase() === "auto") return fallback;
+  const cleaned = raw.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 16);
+  if (!cleaned) return fallback;
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
 
-function computeRank(generation: number, wins: number, elo: number): string {
+function computeRank(
+  generation: number,
+  wins: number,
+  conservativeTs: number
+): string {
   if (generation === 0) return "Genesis Root";
-  if (elo >= 1245 || wins >= 3) return "Apex Elite";
-  if (elo >= 1215 || wins >= 2) return "Lead Specialist";
+  if (conservativeTs >= 18 || wins >= 3) return "Apex Elite";
+  if (conservativeTs >= 10 || wins >= 2) return "Lead Specialist";
   if (wins >= 1) return "Proven Specialist";
   return "Mutant Candidate";
 }
 
-function computeEloUpdate(
-  eloA: number,
-  eloB: number,
+function normPdf(x: number): number {
+  return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+}
+
+function normCdf(x: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const d = 0.3989422804014327 * Math.exp((-x * x) / 2);
+  const p =
+    d *
+    t *
+    (0.31938153 +
+      t *
+        (-0.356563782 +
+          t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return x >= 0 ? 1 - p : p;
+}
+
+function computeTrueSkill2Update(
+  ratingA: { mu: number; sigma: number },
+  ratingB: { mu: number; sigma: number },
   winnerIndex: 0 | 1,
-  kFactor = 32
-): [number, number] {
-  const expectedA = 1 / (1 + Math.pow(10, (eloB - eloA) / 400));
-  const expectedB = 1 - expectedA;
-  const actualA = winnerIndex === 0 ? 1 : 0;
-  const actualB = winnerIndex === 1 ? 1 : 0;
+  telemetryBonusA = 0,
+  telemetryBonusB = 0,
+  dropoutA = false,
+  dropoutB = false
+): [TrueSkillRating, TrueSkillRating] {
+  const beta = 25 / 6;
+  const tau = 25 / 300;
+  const sigmaA = Math.sqrt(ratingA.sigma * ratingA.sigma + tau * tau);
+  const sigmaB = Math.sqrt(ratingB.sigma * ratingB.sigma + tau * tau);
+  const c = Math.sqrt(2 * beta * beta + sigmaA * sigmaA + sigmaB * sigmaB);
+
+  const winMu = winnerIndex === 0 ? ratingA.mu : ratingB.mu;
+  const loseMu = winnerIndex === 0 ? ratingB.mu : ratingA.mu;
+  const t = (winMu - loseMu) / c;
+  const denom = Math.max(1e-6, normCdf(t));
+  const v = normPdf(t) / denom;
+  const w = v * (v + t);
+
+  const deltaWin = ((winnerIndex === 0 ? sigmaA * sigmaA : sigmaB * sigmaB) / c) * v;
+  const deltaLose = ((winnerIndex === 0 ? sigmaB * sigmaB : sigmaA * sigmaA) / c) * v;
+
+  const newSigmaWin =
+    (winnerIndex === 0 ? sigmaA : sigmaB) *
+    Math.sqrt(
+      Math.max(
+        0.15,
+        1 - ((winnerIndex === 0 ? sigmaA * sigmaA : sigmaB * sigmaB) / (c * c)) * w
+      )
+    );
+  const newSigmaLose =
+    (winnerIndex === 0 ? sigmaB : sigmaA) *
+    Math.sqrt(
+      Math.max(
+        0.15,
+        1 - ((winnerIndex === 0 ? sigmaB * sigmaB : sigmaA * sigmaA) / (c * c)) * w
+      )
+    );
+
+  const rawMuA =
+    (winnerIndex === 0 ? ratingA.mu + deltaWin : ratingA.mu - deltaLose) +
+    telemetryBonusA -
+    (dropoutA ? 2.5 : 0);
+  const rawMuB =
+    (winnerIndex === 1 ? ratingB.mu + deltaWin : ratingB.mu - deltaLose) +
+    telemetryBonusB -
+    (dropoutB ? 2.5 : 0);
+
+  const finalSigmaA = Number(
+    Math.max(1.2, winnerIndex === 0 ? newSigmaWin : newSigmaLose).toFixed(2)
+  );
+  const finalSigmaB = Number(
+    Math.max(1.2, winnerIndex === 1 ? newSigmaWin : newSigmaLose).toFixed(2)
+  );
+  const finalMuA = Number(rawMuA.toFixed(2));
+  const finalMuB = Number(rawMuB.toFixed(2));
+
   return [
-    Math.round(eloA + kFactor * (actualA - expectedA)),
-    Math.round(eloB + kFactor * (actualB - expectedB)),
+    {
+      mu: finalMuA,
+      sigma: finalSigmaA,
+      conservative: Number((finalMuA - 3 * finalSigmaA).toFixed(2)),
+    },
+    {
+      mu: finalMuB,
+      sigma: finalSigmaB,
+      conservative: Number((finalMuB - 3 * finalSigmaB).toFixed(2)),
+    },
   ];
 }
 
@@ -429,8 +521,10 @@ interface ParentSnapshot {
   id: number;
   parentId: number;
   generation: number;
-  squad?: SquadClade;
+  squad?: string;
   elo?: number;
+  tsMu?: number;
+  tsSigma?: number;
   name: string;
   role: string;
   systemPrompt: string;
@@ -440,6 +534,7 @@ interface ParentSnapshot {
 
 interface MutatedSpec {
   name: string;
+  clade: string;
   role: string;
   operator: "TextGrad-Gradient" | "MAP-Elites-Crossover";
   mutationThesis: string;
@@ -454,12 +549,16 @@ async function evolveChildGenomes(
   env: Env,
   byok?: { apiKey?: string; baseUrl?: string; model?: string },
   mode: "app" | "text" = "text",
-  squad: SquadClade = "forge",
-  activeSkills: SkillGeneInput[] = []
+  requestedClade = "auto",
+  activeSkills: SkillGeneInput[] = [],
+  gepaDiagnostics?: string
 ): Promise<[MutatedSpec, MutatedSpec]> {
   const nextGen = parent.generation + 1;
   const isAppMode = mode === "app";
-  const prefix = SQUAD_PREFIX[squad] || "Forge";
+  const isAutoClade = !requestedClade || requestedClade.toLowerCase() === "auto";
+  const forcedPrefix = isAutoClade
+    ? ""
+    : sanitizeCladeName(requestedClade, "Emergent");
   const skillsBlock =
     activeSkills.length > 0
       ? `\n\n[SPLICED CURATED SKILL DNA]:\n${activeSkills
@@ -469,15 +568,20 @@ async function evolveChildGenomes(
       : "";
 
   const mutatorSystem = isAppMode
-    ? 'You are a PromptBreeder + TextGrad + MAP-Elites evolutionary engine. Synthesize TWO contrasting frontend product engineer personas who will each build a complete, human-crafted single-file HTML5/CSS/JS web app. childA (TextGrad-Gradient) optimizes for human-grade editorial craft, clarity, and bug-free ergonomics. childB (MAP-Elites-Crossover) explores a bold contrasting visual paradigm (e.g. warm tactile studio, crisp dark cockpit, or data-dense tool) with an inventive UX twist. Also evolve each child\'s self-referential "mutationStrategy". Respond ONLY with valid JSON: {"childA":{"name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact engineering/UX refinement","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved builder system prompt (60-110 words)"},"childB":{"name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact aesthetic/UX crossover injected","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved builder system prompt (60-110 words)"}}.'
-    : 'You are a PromptBreeder + TextGrad + MAP-Elites evolutionary engine. Synthesize TWO genuinely distinct mutated child specialist prompts. Also evolve each child\'s self-referential "mutationStrategy". Respond ONLY with valid JSON: {"childA":{"name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact change made to parent prompt","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved system prompt (60-110 words)"},"childB":{"name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact novelty crossover injected","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved system prompt (60-110 words)"}}.';
+    ? 'You are a GEPA + PromptBreeder + Dominated Novelty Search evolutionary engine. Synthesize TWO genuinely contrasting frontend product engineer personas who will each build a complete, human-crafted single-file HTML5/CSS/JS web app. Let each child self-classify its organic 1-word "clade" (e.g. Editorial, Tactile, Systems, Kinetic, Studio, Minimal) based on its emerging niche. childA (TextGrad-Gradient) repairs all prior diagnostic failures and elevates human craft. childB (MAP-Elites-Crossover) explores an orthogonal visual/UX niche. Respond ONLY with valid JSON: {"childA":{"clade":"1-word clade","name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact engineering/UX refinement","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved builder system prompt (60-110 words)"},"childB":{"clade":"1-word clade","name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact aesthetic/UX crossover injected","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved builder system prompt (60-110 words)"}}.'
+    : 'You are a GEPA + PromptBreeder + Dominated Novelty Search evolutionary engine. Synthesize TWO genuinely distinct mutated child specialist prompts. Let each child self-classify its organic 1-word "clade" (e.g. Strategy, Auditor, Architect, Analyst, Critic) based on its emerging cognitive niche. Respond ONLY with valid JSON: {"childA":{"clade":"1-word clade","name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact change made to parent prompt","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved system prompt (60-110 words)"},"childB":{"clade":"1-word clade","name":"1-word codename","role":"3-5 word title","mutationThesis":"one crisp sentence","mutationDiff":"exact novelty crossover injected","mutationStrategy":"one-line rule for how this lineage mutates","systemPrompt":"full evolved system prompt (60-110 words)"}}.';
 
   const mutatorUser = [
-    `Squad Clade: ${prefix} (${squad})`,
-    `Parent Agent: ${parent.name} (Gen ${parent.generation}, Elo ${parent.elo ?? 1200}, Role: ${parent.role})`,
+    isAutoClade
+      ? "Clade Speciation: AUTO-EMERGE (let each child discover and name its own organic clade)"
+      : `User-Seeded Clade: ${forcedPrefix}`,
+    `Parent Agent: ${parent.name} (Gen ${parent.generation}, TrueSkill μ=${parent.tsMu ?? 25} σ=${parent.tsSigma ?? 8.33}, Role: ${parent.role})`,
     `Parent System Prompt: ${parent.systemPrompt}`,
     parent.mutationStrategy
       ? `Parent Mutation Strategy: ${parent.mutationStrategy}`
+      : "",
+    gepaDiagnostics
+      ? `GEPA REFLECTIVE DIAGNOSTIC TRACE (MUST REPAIR EVERY FAILED CHECK IN childA): ${gepaDiagnostics}`
       : "",
     parent.lastCritique
       ? `Prior Generation Judge/Human Gradient (fix & amplify in childA): ${parent.lastCritique}`
@@ -505,15 +609,18 @@ async function evolveChildGenomes(
         childB?: Partial<MutatedSpec>;
       };
       if (parsed.childA?.systemPrompt && parsed.childB?.systemPrompt) {
+        const cladeA = forcedPrefix || sanitizeCladeName(parsed.childA.clade, isAppMode ? "Editorial" : "Analyst");
+        const cladeB = forcedPrefix || sanitizeCladeName(parsed.childB.clade, isAppMode ? "Tactile" : "Contrarian");
         const cleanA = (parsed.childA.name || (isAppMode ? "Craft" : "Grad"))
           .replace(/[^a-zA-Z0-9]/g, "")
           .slice(0, 14);
-        const cleanB = (parsed.childB.name || (isAppMode ? "Atelier" : "Nova"))
+        const cleanB = (parsed.childB.name || (isAppMode ? "Studio" : "Nova"))
           .replace(/[^a-zA-Z0-9]/g, "")
           .slice(0, 14);
         return [
           {
-            name: `${prefix}.${cleanA || "Craft"}-G${nextGen}α`,
+            clade: cladeA.toLowerCase(),
+            name: `${cladeA}.${cleanA || "Craft"}-G${nextGen}α`,
             role:
               parsed.childA.role ||
               (isAppMode ? "Precision App Architect" : "Gradient-Refined Specialist"),
@@ -525,16 +632,19 @@ async function evolveChildGenomes(
                 : "Applies critique-guided gradient refinement to tighten the parent prompt."),
             mutationDiff:
               parsed.childA.mutationDiff ||
-              (isAppMode
-                ? "Tightened layout hierarchy, responsive controls, and complete interactive state."
-                : "Tightened specificity constraints and structured output rubric from parent DNA."),
+              (gepaDiagnostics
+                ? "Applied GEPA reflective repair to resolve prior DynamicRubric & runtime failures."
+                : isAppMode
+                  ? "Tightened layout hierarchy, responsive controls, and complete interactive state."
+                  : "Tightened specificity constraints and structured output rubric from parent DNA."),
             mutationStrategy:
               parsed.childA.mutationStrategy ||
               "Eliminate generic AI patterns and sharpen functional craft from prior judge/human critique.",
             systemPrompt: withContract(parsed.childA.systemPrompt),
           },
           {
-            name: `${prefix}.${cleanB || "Nova"}-G${nextGen}β`,
+            clade: cladeB.toLowerCase(),
+            name: `${cladeB}.${cleanB || "Nova"}-G${nextGen}β`,
             role:
               parsed.childB.role ||
               (isAppMode ? "Expressive Interactive Builder" : "Novelty Crossover Specialist"),
@@ -551,7 +661,7 @@ async function evolveChildGenomes(
                 : "Crossed parent DNA with adversarial stress-testing and counter-example synthesis."),
             mutationStrategy:
               parsed.childB.mutationStrategy ||
-              "Explore orthogonal UX/cognitive niches via MAP-Elites crossover while preserving rigor.",
+              "Explore orthogonal UX/cognitive niches via Dominated Novelty Search while preserving rigor.",
             systemPrompt: withContract(parsed.childB.systemPrompt),
           },
         ];
@@ -561,23 +671,30 @@ async function evolveChildGenomes(
     // Fall back to deterministic evolutionary operators if JSON parse fails
   }
 
+  const fbCladeA = forcedPrefix || (isAppMode ? "Editorial" : "Strategy");
+  const fbCladeB = forcedPrefix || (isAppMode ? "Tactile" : "Contrarian");
+
   if (isAppMode) {
     return [
       {
-        name: `${prefix}.Craft-G${nextGen}α`,
+        clade: fbCladeA.toLowerCase(),
+        name: `${fbCladeA}.Craft-G${nextGen}α`,
         role: "Precision App Architect",
         operator: "TextGrad-Gradient",
         mutationThesis:
           "Builds an ultra-clean, human-crafted light editorial interactive web app focused on clarity and rock-solid UX.",
-        mutationDiff: `Inherited Gen-${parent.generation} DNA + enforced editorial typography, responsive layout, and complete state logic.`,
+        mutationDiff: gepaDiagnostics
+          ? `GEPA reflective repair applied: ${gepaDiagnostics.slice(0, 120)}`
+          : `Inherited Gen-${parent.generation} DNA + enforced editorial typography, responsive layout, and complete state logic.`,
         mutationStrategy:
           "Refine visual restraint, spacing rhythm, and bug-free state transitions from prior critiques.",
         systemPrompt: withContract(
-          `You are a senior frontend product engineer. Design a crisp, human-crafted light-mode editorial web app with sharp typography, subtle hairline borders, generous spacing, intuitive interactive controls, and realistic pre-loaded data.`
+          `You are a senior frontend product engineer. Design a crisp, human-crafted light-mode editorial web app with sharp typography, subtle hairline borders, generous spacing, intuitive interactive controls, and realistic pre-loaded data.${gepaDiagnostics ? `\n\nREPAIR THESE PRIOR DEFECTS: ${gepaDiagnostics}` : ""}`
         ),
       },
       {
-        name: `${prefix}.Studio-G${nextGen}β`,
+        clade: fbCladeB.toLowerCase(),
+        name: `${fbCladeB}.Studio-G${nextGen}β`,
         role: "Expressive Interactive Builder",
         operator: "MAP-Elites-Crossover",
         mutationThesis:
@@ -594,7 +711,8 @@ async function evolveChildGenomes(
 
   return [
     {
-      name: `${prefix}.Grad-G${nextGen}α`,
+      clade: fbCladeA.toLowerCase(),
+      name: `${fbCladeA}.Grad-G${nextGen}α`,
       role: "Gradient-Refined Specialist",
       operator: "TextGrad-Gradient",
       mutationThesis:
@@ -607,7 +725,8 @@ async function evolveChildGenomes(
       ),
     },
     {
-      name: `${prefix}.Nova-G${nextGen}β`,
+      clade: fbCladeB.toLowerCase(),
+      name: `${fbCladeB}.Nova-G${nextGen}β`,
       role: "Adversarial Novelty Specialist",
       operator: "MAP-Elites-Crossover",
       mutationThesis:
@@ -789,17 +908,29 @@ async function judgeCompetingOutputs(
   env: Env,
   byok?: { apiKey?: string; baseUrl?: string; model?: string },
   truncatedFlags?: [boolean, boolean],
-  mode: "app" | "text" = "text"
+  mode: "app" | "text" = "text",
+  goldenAnchors: GoldenAnchorInput[] = []
 ): Promise<JudgeVerdict> {
   const auditA = mode === "app" ? auditAppCode(outputA) : undefined;
   const auditB = mode === "app" ? auditAppCode(outputB) : undefined;
   const isTruncA = truncatedFlags?.[0] ?? (auditA ? !auditA.isComplete : isLikelyTruncated(outputA));
   const isTruncB = truncatedFlags?.[1] ?? (auditB ? !auditB.isComplete : isLikelyTruncated(outputB));
 
+  const anchorCalibration =
+    goldenAnchors.length > 0
+      ? ` HUMAN TASTE CALIBRATION (prior user overrides to respect): ${goldenAnchors
+          .slice(0, 3)
+          .map(
+            (a) =>
+              `On "${a.prompt.slice(0, 60)}", human preferred ${a.preferred} over ${a.rejected} (${a.reason.slice(0, 80)}).`
+          )
+          .join(" ")}`
+      : "";
+
   const judgeSystem =
     mode === "app"
-      ? 'You are a strict DynamicRubric frontend evaluator. Inspect BOTH competing HTML5 apps plus their deterministic telemetry. Synthesize 5 concrete binary (Pass/Fail) discriminating checklist items targeting exact functional/UX/craft differences (e.g. "Has working Start/Pause/Reset controls", "Supports adding & deleting custom items rather than static Task 1/2/3", "Clean modern CSS styling & alignment", "Complete valid HTML/JS with zero truncation"). Heavily penalize truncated apps, missing primary buttons, dummy placeholders, or 1998 unstyled HTML (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete upgrade instruction for Gen+1"}.'
-      : 'You are a strict DynamicRubric evaluator. Inspect BOTH responses and synthesize 5 binary (Pass/Fail) discriminating checks targeting exact differences in completeness, specificity, depth, and real-world usefulness. Heavily penalize truncated or incomplete responses (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete improvement instruction for Gen+1"}.';
+      ? `You are a strict DynamicRubric frontend evaluator.${anchorCalibration} Inspect BOTH competing HTML5 apps plus their deterministic telemetry. Synthesize 5 concrete binary (Pass/Fail) discriminating checklist items targeting exact functional/UX/craft differences (e.g. "Has working Start/Pause/Reset controls", "Supports adding & deleting custom items rather than static Task 1/2/3", "Clean modern CSS styling & alignment", "Complete valid HTML/JS with zero truncation"). Heavily penalize truncated apps, missing primary buttons, dummy placeholders, or 1998 unstyled HTML (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete upgrade instruction for Gen+1"}.`
+      : `You are a strict DynamicRubric evaluator.${anchorCalibration} Inspect BOTH responses and synthesize 5 binary (Pass/Fail) discriminating checks targeting exact differences in completeness, specificity, depth, and real-world usefulness. Heavily penalize truncated or incomplete responses (score <= 55). Respond ONLY with valid JSON: {"winner":"first"|"second"|"tie","scoreFirst":number,"scoreSecond":number,"axesFirst":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"axesSecond":{"completeness":n,"craft":n,"functionality":n,"novelty":n},"checks":[{"criterion":"short check","passFirst":true,"passSecond":false,"weight":2}],"critiqueFirst":"1 crisp sentence","critiqueSecond":"1 crisp sentence","nextGenGradient":"1 concrete improvement instruction for Gen+1"}.`;
 
   const metaA = auditA
     ? `${isTruncA ? "TRUNCATED" : "COMPLETE"} · controls=${auditA.controlCount} · listeners=${auditA.listenerCount} · cssVars=${auditA.hasCssVars} · svg=${auditA.hasSvg} · slopScore=${auditA.slopScore}${auditA.slopFlags.length ? ` (${auditA.slopFlags.join(",")})` : ""}`
@@ -1063,17 +1194,21 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     const mode: "app" | "text" = body.mode === "app" ? "app" : "text";
     const executionMode: "mutate" | "direct" =
       body.executionMode === "direct" ? "direct" : "mutate";
-    const squad: SquadClade =
-      body.squad === "forge" ||
-      body.squad === "atelier" ||
-      body.squad === "oracle" ||
-      body.squad === "sentinel"
-        ? body.squad
-        : parent.squad ?? (mode === "app" ? "forge" : "oracle");
+    const requestedClade = (body.squad || "auto").trim();
+    const squad =
+      requestedClade.toLowerCase() === "auto"
+        ? parent.squad ?? "auto"
+        : requestedClade.toLowerCase();
     const activeSkills: SkillGeneInput[] = Array.isArray(body.activeSkills)
       ? body.activeSkills.filter((s) => s?.id && s?.name && s?.content).slice(0, 4)
       : [];
+    const goldenAnchors: GoldenAnchorInput[] = Array.isArray(body.goldenAnchors)
+      ? body.goldenAnchors.slice(0, 3)
+      : [];
+    const gepaDiagnostics = body.gepaDiagnostics?.trim();
     const splicedSkillIds = activeSkills.map((s) => s.id);
+    const parentMu = Number(parent.tsMu) || 25.0;
+    const parentSigma = Number(parent.tsSigma) || 8.33;
     const parentElo = Number(parent.elo) || 1200;
     const previousAppCode = body.previousAppCode?.trim();
     const domain = (body.category || (mode === "app" ? "app-builder" : "general")).toLowerCase();
@@ -1237,15 +1372,16 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       });
     }
 
-    // 0. Real LLM Genetic Mutation (PromptBreeder + TextGrad + MAP-Elites + Skill Splicing)
+    // 0. Real LLM Genetic Mutation (GEPA + PromptBreeder + DNS Organic Speciation + Skill Splicing)
     const specs = await evolveChildGenomes(
       parent,
       body.prompt.trim(),
       env,
       byok,
       mode,
-      squad,
-      activeSkills
+      requestedClade,
+      activeSkills,
+      gepaDiagnostics
     );
 
     // 1. Run BOTH evolved AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
@@ -1314,9 +1450,12 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       id: baseAgentId + idx,
       parentId: parent.id,
       generation: parent.generation + 1,
-      squad,
+      squad: spec.clade,
       elo: parentElo,
-      rank: computeRank(parent.generation + 1, 0, parentElo),
+      tsMu: parentMu,
+      tsSigma: parentSigma,
+      tsConservative: Number((parentMu - 3 * parentSigma).toFixed(2)),
+      rank: computeRank(parent.generation + 1, 0, parentMu - 3 * parentSigma),
       operator: spec.operator,
       name: spec.name,
       role: spec.role,
@@ -1345,7 +1484,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       mode === "app" ? !extractedB?.isComplete : runB.truncated,
     ];
 
-    // 2. Real AI Judge evaluates both outputs head-to-head and produces nextGenGradient
+    // 2. Cascaded Position-Swapped Disjoint-Family PoLL + DynamicRubric + Golden Anchor Calibration
     const verdict = await judgeCompetingOutputs(
       body.prompt.trim(),
       spawnedChildren[0].name,
@@ -1355,7 +1494,8 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       env,
       byok,
       truncatedFlags,
-      mode
+      mode,
+      goldenAnchors
     );
 
     const winnerIdx = verdict.winnerIndex;
@@ -1415,26 +1555,36 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       computeTier = "Quick Sprint (2 Specialists + Judge · 1 Round)";
     }
 
-    const [newEloA, newEloB] = computeEloUpdate(
-      parentElo,
-      parentElo,
+    const [tsA, tsB] = computeTrueSkill2Update(
+      { mu: parentMu, sigma: parentSigma },
+      { mu: parentMu, sigma: parentSigma },
       winnerIdx,
-      32
+      verdict.auditA && verdict.auditA.slopScore === 0 ? 0.6 : 0,
+      verdict.auditB && verdict.auditB.slopScore === 0 ? 0.6 : 0,
+      truncatedFlags[0],
+      truncatedFlags[1]
     );
-    spawnedChildren[0].elo = newEloA;
-    spawnedChildren[1].elo = newEloB;
+    spawnedChildren[0].tsMu = tsA.mu;
+    spawnedChildren[0].tsSigma = tsA.sigma;
+    spawnedChildren[0].tsConservative = tsA.conservative;
+    spawnedChildren[0].elo = Math.round(1200 + tsA.conservative * 12);
+    spawnedChildren[1].tsMu = tsB.mu;
+    spawnedChildren[1].tsSigma = tsB.sigma;
+    spawnedChildren[1].tsConservative = tsB.conservative;
+    spawnedChildren[1].elo = Math.round(1200 + tsB.conservative * 12);
+
     spawnedChildren[loserIdx].alive = false;
     spawnedChildren[winnerIdx].wins = 1;
     spawnedChildren[winnerIdx].lastCritique = verdict.nextGenGradient;
     spawnedChildren[0].rank = computeRank(
       spawnedChildren[0].generation,
       spawnedChildren[0].wins,
-      spawnedChildren[0].elo
+      spawnedChildren[0].tsConservative
     );
     spawnedChildren[1].rank = computeRank(
       spawnedChildren[1].generation,
       spawnedChildren[1].wins,
-      spawnedChildren[1].elo
+      spawnedChildren[1].tsConservative
     );
 
     // Fair-compute metering: only charge for work actually done, refund unspent budget
@@ -1475,6 +1625,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         axes: verdict.axesA,
         audit: verdict.auditA,
         eloAfter: spawnedChildren[0].elo,
+        tsConservativeAfter: spawnedChildren[0].tsConservative,
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
         fullOutput: winnerIdx === 0 ? finalDeliverable : outputs[0],
@@ -1489,6 +1640,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         axes: verdict.axesB,
         audit: verdict.auditB,
         eloAfter: spawnedChildren[1].elo,
+        tsConservativeAfter: spawnedChildren[1].tsConservative,
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,
         fullOutput: winnerIdx === 1 ? finalDeliverable : outputs[1],

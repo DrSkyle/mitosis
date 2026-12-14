@@ -7,50 +7,54 @@
   --space-lg: 24px;
   --space-xl: 40px;
   --space-2xl: 64px;
-  --space-3xl: 96px;
+  --space-3xl: 112px;
 
-  --text-xs: 0.8125rem;
-  --text-sm: 0.9375rem;
-  --text-md: 1.0625rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.5rem;
-  --text-2xl: 2rem;
-  --text-display: clamp(2.9rem, 5.6vw + 1rem, 5.25rem);
-  --text-section: clamp(2.1rem, 2.6vw + 0.8rem, 3rem);
+  --text-xs: 0.78rem;
+  --text-sm: 0.9rem;
+  --text-md: 1.05rem;
+  --text-lg: 1.3rem;
+  --text-xl: 1.6rem;
+  --text-2xl: 2.2rem;
+  --text-display: clamp(3.4rem, 9vw, 8.6rem);
+  --text-section: clamp(2.6rem, 5vw, 4.6rem);
 
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-micro: 140ms;
-  --dur-short: 240ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
 
-  --container: 1200px;
-  --gutter: 40px;
+  --container: 1320px;
+  --gutter: clamp(20px, 4vw, 56px);
 
-  /* Petri Lab palette: warm paper, navy ink, two pastel cells, one tangerine winner colour */
-  --color-paper: oklch(98% 0.012 85);
-  --color-paper-2: oklch(95.5% 0.025 85);
-  --color-paper-3: oklch(91.5% 0.035 85);
-  --color-ink: oklch(25% 0.045 265);
-  --color-ink-2: oklch(38% 0.04 265);
-  --color-muted: oklch(50% 0.035 265);
-  --color-rule: oklch(84% 0.03 265);
-  --color-accent: oklch(78% 0.16 60);
-  --color-accent-hover: oklch(72% 0.17 56);
-  --color-accent-ink: oklch(25% 0.045 265);
-  --color-accent-text: oklch(52% 0.16 42);
-  --color-focus: oklch(56% 0.2 262);
-  --color-pruned: oklch(58% 0.12 20);
-  --color-cell-a: oklch(84% 0.09 240);
-  --color-cell-b: oklch(88% 0.12 152);
-  --color-cell-ink: oklch(25% 0.045 265);
+  /* Riso specimen palette: newsprint ground, ink black, cobalt, sun yellow, vermilion. */
+  --color-paper: #f3eee4;
+  --color-paper-2: #ebe4d6;
+  --color-paper-3: #ddd4c1;
+  --color-card: #fffcf5;
+  --color-ink: #151413;
+  --color-ink-2: #3b3934;
+  --color-muted: #6e6a60;
+  --color-rule: #151413;
+  --color-accent: #ff4b2b;
+  --color-accent-hover: #e53a1a;
+  --color-accent-ink: #151413;
+  --color-accent-text: #c52a10;
+  --color-blue: #2340d8;
+  --color-yellow: #ffc81e;
+  --color-focus: #2340d8;
+  --color-pruned: #8c877b;
+  --color-cell-a: #ffc81e;
+  --color-cell-b: #8fa9ff;
+  --color-cell-ink: #151413;
 
-  --font-display: "Fredoka", "Nunito", ui-rounded, system-ui, sans-serif;
-  --font-body: "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
 
-  --radius-card: 20px;
-  --radius-pill: 999px;
-  --shadow-pop: 4px 4px 0 var(--color-ink);
-  --shadow-pop-sm: 3px 3px 0 var(--color-ink);
+  --radius-card: 0px;
+  --radius-pill: 0px;
+  --border-strong: 2px solid var(--color-ink);
+  --shadow-pop: 6px 6px 0 var(--color-ink);
+  --shadow-pop-sm: 4px 4px 0 var(--color-ink);
   --rule-hair: 2px;
   --z-sticky-nav: 300;
   --z-modal: 400;

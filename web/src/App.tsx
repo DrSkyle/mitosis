@@ -5,6 +5,7 @@ import {
   type DynamicRubricItem,
   type StaticAppAudit,
 } from "./components/AppPreviewArena";
+import { CellMark } from "./components/CellMark";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -1057,10 +1058,10 @@ export function App() {
           <nav className="nav-links" aria-label="Primary">
             {(
               [
-                ["/", "Overview"],
+                ["/", "Home"],
                 ["/studio", "Studio"],
-                ["/lineage", "Lineage tree"],
-                ["/proof", "On-chain proof"],
+                ["/lineage", "Family tree"],
+                ["/proof", "Proof"],
               ] as const
             ).map(([path, label]) => (
               <a
@@ -1100,30 +1101,30 @@ export function App() {
             <section className="hero-section">
               <div className="container hero-top">
                 <div className="hero-copy">
+                  <span className="eyebrow">Evolving AI agents on Arc and Walrus</span>
                   <h1 className="hero-title">
-                    Hire two AI specialists. Pay only the winner.
+                    Two AI helpers compete. You keep the winner.
                   </h1>
                   <p className="hero-subline">
-                    Give Mitosis any goal—from planning a trip or fixing your
-                    resume to launching a startup or auditing code. Two
-                    competing AI agents race to deliver the best answer; the
-                    winner survives, earns USDC on Arc, and saves its DNA
-                    forever on Walrus.
+                    Describe a task, like a trip plan, a resume rewrite, or a
+                    small web app. Mitosis splits one agent into two rivals,
+                    judges their work side by side, and keeps the one that does
+                    it best.
                   </p>
                   <div className="hero-actions">
                     <button
                       type="button"
-                      className="btn btn-primary"
+                      className="btn btn-primary btn-lg"
                       onClick={() => navigate("/studio")}
                     >
-                      Launch a mission
+                      Start a round
                     </button>
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn btn-secondary btn-lg"
                       onClick={() => navigate("/lineage")}
                     >
-                      Explore lineage tree
+                      See the family tree
                     </button>
                   </div>
                   {walletError ? (
@@ -1133,26 +1134,36 @@ export function App() {
                   ) : null}
                 </div>
 
-                <div className="hero-metrics">
-                  <div className="metric-cell">
-                    <span className="metric-label">USDC settled on Arc</span>
-                    <span className="metric-value metric-value--accent mono">
-                      {totalUsdcSettled.toFixed(2)} USDC
+                <div className="hero-art" aria-hidden="true">
+                  <CellMark variant="divide" size={320} />
+                  <div className="hero-tags">
+                    <span className="tag tag--a">Specialist A</span>
+                    <span className="tag tag--b">Specialist B</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="container">
+                <div className="stat-strip">
+                  <div className="stat-card">
+                    <span className="stat-label">USDC paid out on Arc</span>
+                    <span className="stat-value mono">
+                      {totalUsdcSettled.toFixed(2)}
                     </span>
                   </div>
-                  <div className="metric-cell">
-                    <span className="metric-label">Walrus blobs (Morse)</span>
-                    <span className="metric-value mono">{walrusBlobCount}</span>
+                  <div className="stat-card">
+                    <span className="stat-label">DNA files on Walrus</span>
+                    <span className="stat-value mono">{walrusBlobCount}</span>
                   </div>
-                  <div className="metric-cell">
-                    <span className="metric-label">Living / Pruned</span>
-                    <span className="metric-value mono">
+                  <div className="stat-card">
+                    <span className="stat-label">Agents alive / pruned</span>
+                    <span className="stat-value mono">
                       {livingAgents} / {prunedAgents}
                     </span>
                   </div>
-                  <div className="metric-cell">
-                    <span className="metric-label">Arc on-chain missions</span>
-                    <span className="metric-value mono">{onChainMissions}</span>
+                  <div className="stat-card">
+                    <span className="stat-label">Missions on Arc</span>
+                    <span className="stat-value mono">{onChainMissions}</span>
                   </div>
                 </div>
               </div>
@@ -1161,11 +1172,12 @@ export function App() {
             <section className="usecases-section">
               <div className="container">
                 <div className="section-header">
-                  <h2 className="section-heading">Built for everyone</h2>
-                  <p className="section-note">
-                    Click any everyday goal to spawn two competing specialists in
-                    the Studio—no crypto knowledge required.
-                  </p>
+                  <div>
+                    <h2 className="section-heading">Start with a task</h2>
+                    <p className="section-note">
+                      Pick one to load a ready-made brief into the studio.
+                    </p>
+                  </div>
                 </div>
 
                 <div className="usecase-grid">
@@ -1176,6 +1188,7 @@ export function App() {
                       className="usecase-card"
                       onClick={() => launchUseCase(uc)}
                     >
+                      <CellMark variant="single" size={56} />
                       <strong className="usecase-title">{uc.title}</strong>
                       <span className="usecase-tagline">{uc.tagline}</span>
                       <span className="usecase-prompt">{uc.prompt}</span>
@@ -1188,39 +1201,40 @@ export function App() {
             <section className="how-section">
               <div className="container">
                 <div className="section-header">
-                  <h2 className="section-heading">How natural selection works</h2>
-                  <p className="section-note">
-                    Every run makes the agent pool smarter while keeping a permanent
-                    audit trail on Walrus and Arc.
-                  </p>
+                  <div>
+                    <h2 className="section-heading">How a round works</h2>
+                    <p className="section-note">
+                      Every round leaves a permanent record on Walrus and Arc.
+                    </p>
+                  </div>
                 </div>
 
                 <div className="steps-grid">
                   <div className="step-cell">
-                    <span className="step-num mono">01</span>
-                    <h3 className="step-title">Divide & compete</h3>
+                    <CellMark variant="divide" size={96} />
+                    <span className="step-num mono">Step 1</span>
+                    <h3 className="step-title">Split</h3>
                     <p className="step-desc">
-                      A parent agent splits into two rival child specialists with
-                      contrasting strategies and publishes both DNA prompts to
-                      Walrus via Morse.
+                      One agent becomes two rivals with different strategies.
+                      Both of their DNA files are saved to Walrus.
                     </p>
                   </div>
                   <div className="step-cell">
-                    <span className="step-num mono">02</span>
-                    <h3 className="step-title">Score & prune</h3>
+                    <CellMark variant="single" size={96} />
+                    <span className="step-num mono">Step 2</span>
+                    <h3 className="step-title">Compare</h3>
                     <p className="step-desc">
-                      Both children tackle your request in parallel. Only the
-                      higher-scoring answer survives; the weaker mutation is
-                      permanently pruned.
+                      Both rivals work on your brief. A judge scores the two
+                      results side by side, so you can see the difference.
                     </p>
                   </div>
                   <div className="step-cell">
-                    <span className="step-num mono">03</span>
-                    <h3 className="step-title">Evolve & earn royalties</h3>
+                    <CellMark variant="winner" size={96} />
+                    <span className="step-num mono">Step 3</span>
+                    <h3 className="step-title">Keep the winner</h3>
                     <p className="step-desc">
-                      Anyone can hire a surviving Gen-1 or Gen-2 winner. Arc
-                      Testnet automatically streams 10% USDC to its parent and 5%
-                      to its grandparent.
+                      The winner earns USDC on Arc and can be bred again. Its
+                      parent and grandparent earn royalties from each new round.
                     </p>
                   </div>
                 </div>
@@ -1233,10 +1247,10 @@ export function App() {
           <section className="studio-section">
             <div className="container">
               <div className="section-header">
-                <h1 className="section-heading">Mission studio</h1>
+                <h1 className="section-heading">Round studio</h1>
                 <p className="section-note">
-                  Pick a category or write your own request. Connect Arc Testnet to
-                  escrow real test USDC, or run instantly.
+                  Pick a task or write your own. Connect Arc Testnet to lock a
+                  test-USDC cap, or just run it without a wallet.
                 </p>
               </div>
 
@@ -1520,7 +1534,11 @@ export function App() {
                       return (
                         <li key={label} className={stateClass}>
                           <span className="pipeline-badge mono">
-                            {activeStep > idx ? "✓" : `0${idx + 1}`}
+                            {activeStep > idx ? (
+                              <span className="pipeline-tick" aria-label="done" />
+                            ) : (
+                              `0${idx + 1}`
+                            )}
                           </span>
                           <span>{label}</span>
                         </li>
@@ -1576,7 +1594,7 @@ export function App() {
                   <div className="mission-head">
                     <div>
                       <h2 className="section-heading">
-                        Result #{latestMission.id}
+                        Duel #{latestMission.id}
                       </h2>
                       <p className="section-note">
                         {latestMission.prompt}

@@ -10,40 +10,48 @@
   --space-3xl: 96px;
 
   --text-xs: 0.8125rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
+  --text-sm: 0.9375rem;
+  --text-md: 1.0625rem;
   --text-lg: 1.25rem;
   --text-xl: 1.5rem;
   --text-2xl: 2rem;
-  --text-display: clamp(2.75rem, 5vw + 1rem, 4.75rem);
-  --text-section: clamp(2rem, 2.5vw + 0.75rem, 2.85rem);
+  --text-display: clamp(2.9rem, 5.6vw + 1rem, 5.25rem);
+  --text-section: clamp(2.1rem, 2.6vw + 0.8rem, 3rem);
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-micro: 120ms;
-  --dur-short: 220ms;
+  --dur-micro: 140ms;
+  --dur-short: 240ms;
 
-  --container: 1360px;
-  --gutter: 56px;
+  --container: 1200px;
+  --gutter: 40px;
 
-  --color-paper: oklch(97.8% 0.005 162);
-  --color-paper-2: oklch(94.8% 0.008 162);
-  --color-paper-3: oklch(91.4% 0.010 162);
-  --color-ink: oklch(17% 0.011 162);
-  --color-ink-2: oklch(34% 0.011 162);
-  --color-muted: oklch(46% 0.011 162);
-  --color-rule: oklch(85.5% 0.010 162);
-  --color-accent: oklch(42% 0.12 162);
-  --color-accent-hover: oklch(36% 0.13 162);
-  --color-accent-ink: oklch(98% 0.005 162);
-  --color-focus: oklch(42% 0.16 162);
-  --color-pruned: oklch(50% 0.15 24);
+  /* Petri Lab palette: warm paper, navy ink, two pastel cells, one tangerine winner colour */
+  --color-paper: oklch(98% 0.012 85);
+  --color-paper-2: oklch(95.5% 0.025 85);
+  --color-paper-3: oklch(91.5% 0.035 85);
+  --color-ink: oklch(25% 0.045 265);
+  --color-ink-2: oklch(38% 0.04 265);
+  --color-muted: oklch(50% 0.035 265);
+  --color-rule: oklch(84% 0.03 265);
+  --color-accent: oklch(78% 0.16 60);
+  --color-accent-hover: oklch(72% 0.17 56);
+  --color-accent-ink: oklch(25% 0.045 265);
+  --color-accent-text: oklch(52% 0.16 42);
+  --color-focus: oklch(56% 0.2 262);
+  --color-pruned: oklch(58% 0.12 20);
+  --color-cell-a: oklch(84% 0.09 240);
+  --color-cell-b: oklch(88% 0.12 152);
+  --color-cell-ink: oklch(25% 0.045 265);
 
-  --font-display: "Rethink Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fredoka", "Nunito", ui-rounded, system-ui, sans-serif;
+  --font-body: "Nunito", ui-rounded, system-ui, sans-serif;
   --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
 
-  --radius-card: 6px;
-  --rule-hair: 1px;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+  --shadow-pop: 4px 4px 0 var(--color-ink);
+  --shadow-pop-sm: 3px 3px 0 var(--color-ink);
+  --rule-hair: 2px;
   --z-sticky-nav: 300;
   --z-modal: 400;
 }

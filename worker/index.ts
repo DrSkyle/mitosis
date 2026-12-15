@@ -210,8 +210,15 @@ function computeTrueSkill2Update(
   ];
 }
 
-const APP_OUTPUT_CONTRACT =
-  "OUTPUT CONTRACT: Return ONLY a single complete, self-contained HTML5 document starting with <!DOCTYPE html> and ending with </html>. Include all CSS inside <style> and all JavaScript inside <script>. Do NOT wrap in markdown code fences and do NOT add commentary outside the HTML. HUMAN-CRAFT UI BAR: Build a genuinely polished, modern 2026 web app (think Linear / Stripe / Apple Notes craft). NEVER output bare-bones 1998 HTML, NEVER hardcode dummy 'Task 1 / Task 2 / Task 3' lists without a working Add + Delete input, NEVER leave raw unstyled browser inputs or missing primary action buttons (e.g. Start/Pause/Reset must be prominent above the fold). Use CSS custom properties (:root), refined system font stack, custom styled buttons/toggles/inputs, clean flexbox/grid spacing, at least one crisp inline SVG visual (progress ring, chart, or icon set), realistic human starter data, keyboard shortcuts, and zero external CDN dependencies or alert()/prompt() popups.";
+const APP_OUTPUT_CONTRACT = [
+  "OUTPUT CONTRACT: Return ONLY one complete, self-contained HTML5 document, starting with <!DOCTYPE html> and ending with </html>. All CSS in <style>, all JavaScript in <script>. No markdown fences, no commentary outside the HTML.",
+  "READ THE REQUEST FIRST. Silently list every concrete thing the person asked for (each feature, each input, each number, name, label and output). Every item must exist as a visible, working part of the UI, using their own words for labels and their own numbers and names as starter data. Never swap a requested feature for a generic one, and never invent features they did not ask for until all of theirs work.",
+  "MAKE THE FEATURES WORK TOGETHER. Keep one `state` object and one `render()` that redraws everything from it, so adding an item updates the list, the totals, the chart and the saved copy in one step. Charts are inline SVG or canvas computed from state, never static pictures.",
+  "RUN INSIDE A SANDBOXED PREVIEW. No external scripts, fonts, images or fetch calls. Never call alert(), confirm() or prompt(); use inline UI. Wrap every localStorage access in try/catch and fall back to in-memory state. For export, build a Blob and click a download link, and ALSO show the content in a selectable textarea with a Copy button, because downloads can be blocked. Every navigator.clipboard.writeText() needs .catch() with a textarea-select fallback. Guard edge cases: clamp negative numbers, handle empty lists and division by zero, never show NaN. Charts must read from state and update on every change.",
+  "CRAFT BAR: calm, modern product UI (think Linear or Apple Notes). CSS custom properties in :root, system font stack, designed buttons, inputs and focus states, clear spacing, responsive down to 360px wide, empty states with a short hint, realistic starter data (never Task 1/Task 2 or lorem ipsum), keyboard shortcuts for the main action. Primary actions are prominent above the fold.",
+  "BE COMPACT SO YOU NEVER GET CUT OFF: aim for 9,000 to 13,000 characters in total. Short helper functions, no giant comments, no repeated markup.",
+  "BEFORE YOU FINISH, CHECK: every getElementById id exists in the markup; every button has a handler; every function you call is defined; brackets are balanced; the document is closed.",
+].join(" ");
 
 function extractHtmlApp(raw: string): { html: string; isComplete: boolean } {
   let cleaned = raw.trim();
@@ -393,11 +400,15 @@ function isLikelyTruncated(text: string, finishReason?: string): boolean {
   return false;
 }
 
-// Backend resilience for model calls. Every provider attempt has a hard
-// timeout so one stalled upstream cannot hold a mission open until the Worker
-// is killed. Transient failures (timeouts, network errors, 429 and 5xx) are
-// retried with a short backoff. When every provider fails, the caller gets an
-// LlmUnavailableError, which the mission handler maps to a retryable 503.
+// Backend resilience for model calls.
+//
+// The primary provider (any OpenAI-compatible endpoint, e.g. Adaption Labs) is
+// called with streaming. Streaming lets us use an IDLE timeout (no bytes for a
+// while) instead of one hard wall-clock cap, which is what killed long app
+// generations before: a 4k-token app legitimately takes 30-60s, but a stalled
+// upstream goes silent. Transient failures (idle stall, network error, 429, 5xx)
+// are retried once. If the stream stalls after most of the app already arrived
+// we keep the partial text and flag it truncated instead of throwing it away.
 export class LlmUnavailableError extends Error {
   readonly retryable = true;
   readonly code = "LLM_UNAVAILABLE";
@@ -407,15 +418,16 @@ export class LlmUnavailableError extends Error {
   }
 }
 
-const LLM_DEFAULT_PRIMARY_TIMEOUT_MS = 35000;
-const LLM_DEFAULT_FALLBACK_TIMEOUT_MS = 25000;
+const LLM_IDLE_TIMEOUT_MS = 25000; // silence on the stream before we give up
+const LLM_TOTAL_TIMEOUT_MS = 140000; // absolute cap for one call
+const LLM_CF_TIMEOUT_MS = 110000;
 const LLM_PRIMARY_MAX_ATTEMPTS = 2;
-const LLM_RETRY_BACKOFF_MS = 400;
+const LLM_RETRY_BACKOFF_MS = 500;
+const LLM_PARTIAL_KEEP_CHARS = 1500;
 
-function llmTimeoutMs(env: Env, kind: "primary" | "fallback"): number {
+function llmTotalTimeoutMs(env: Env): number {
   const override = Number(env.LLM_TIMEOUT_MS);
-  if (Number.isFinite(override) && override > 0) return override;
-  return kind === "primary" ? LLM_DEFAULT_PRIMARY_TIMEOUT_MS : LLM_DEFAULT_FALLBACK_TIMEOUT_MS;
+  return Number.isFinite(override) && override > 0 ? override : LLM_TOTAL_TIMEOUT_MS;
 }
 
 // Races a promise against a timer. Used for Workers AI, whose run() call does
@@ -428,13 +440,27 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): 
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-export async function runRealLlm(
-  systemPrompt: string,
-  userPrompt: string,
+export interface LlmOptions {
+  maxTokens?: number;
+  temperature?: number;
+  preferCoder?: boolean;
+  // Never fall back to a different model: both duel builders must run on the
+  // exact same model so the contest is between prompts, not models.
+  pinned?: boolean;
+  // Called with the number of characters received so far (live progress).
+  onProgress?: (chars: number) => void;
+}
+
+export interface LlmResult {
+  text: string;
+  engine: string;
+  truncated: boolean;
+}
+
+export function resolveLlmTarget(
   env: Env,
-  byok?: { apiKey?: string; baseUrl?: string; model?: string },
-  options?: { maxTokens?: number; temperature?: number; preferCoder?: boolean }
-): Promise<{ text: string; engine: string; truncated: boolean }> {
+  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+) {
   const apiKey = byok?.apiKey?.trim() || env.LLM_API_KEY?.trim();
   const baseUrl = (
     byok?.baseUrl?.trim() ||
@@ -442,23 +468,112 @@ export async function runRealLlm(
     "https://api.openai.com/v1"
   ).replace(/\/$/, "");
   const model = byok?.model?.trim() || env.LLM_MODEL?.trim() || "gpt-4o-mini";
+  return { apiKey, baseUrl, model };
+}
+
+// One streamed chat completion with an idle timeout.
+async function streamChatCompletion(
+  url: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+  env: Env,
+  onProgress?: (chars: number) => void
+): Promise<{ text: string; finishReason?: string; stalled: boolean }> {
+  const controller = new AbortController();
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const bump = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => controller.abort(new Error("stream idle")), LLM_IDLE_TIMEOUT_MS);
+  };
+  const total = setTimeout(
+    () => controller.abort(new Error("total timeout")),
+    llmTotalTimeoutMs(env)
+  );
+  let text = "";
+  let finishReason: string | undefined;
+  let stalled = false;
+  try {
+    bump();
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ ...body, stream: true }),
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      const detail = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 160);
+      throw Object.assign(new Error(`HTTP ${res.status}${detail ? `: ${detail}` : ""}`), {
+        status: res.status,
+      });
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bump();
+        buffer += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const chunk = JSON.parse(payload) as {
+              choices?: Array<{ finish_reason?: string | null; delta?: { content?: string } }>;
+            };
+            const choice = chunk.choices?.[0];
+            if (choice?.delta?.content) {
+              text += choice.delta.content;
+              onProgress?.(text.length);
+            }
+            if (choice?.finish_reason) finishReason = choice.finish_reason;
+          } catch {
+            // ignore malformed keep-alive lines
+          }
+        }
+      }
+    } catch (err) {
+      // Stream died mid-way. Keep what we have if it is substantial.
+      if (text.length >= LLM_PARTIAL_KEEP_CHARS) {
+        stalled = true;
+      } else {
+        throw err;
+      }
+    }
+  } finally {
+    clearTimeout(idle);
+    clearTimeout(total);
+  }
+  return { text: text.trim(), finishReason, stalled };
+}
+
+export async function runRealLlm(
+  systemPrompt: string,
+  userPrompt: string,
+  env: Env,
+  byok?: { apiKey?: string; baseUrl?: string; model?: string },
+  options?: LlmOptions
+): Promise<LlmResult> {
+  const { apiKey, baseUrl, model } = resolveLlmTarget(env, byok);
   const maxTokens = options?.maxTokens ?? 2400;
   const temperature = options?.temperature ?? 0.7;
   const attempts: string[] = [];
 
-  // 1. Use BYOK or configured OpenAI-compatible API, with bounded retries
+  // 1. BYOK or configured OpenAI-compatible API (Adaption Labs), streamed.
   if (apiKey) {
     for (let attempt = 1; attempt <= LLM_PRIMARY_MAX_ATTEMPTS; attempt++) {
       const label = `primary (${model}) attempt ${attempt}`;
       let retryable = true;
       try {
-        const res = await fetch(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-          },
-          body: JSON.stringify({
+        const out = await streamChatCompletion(
+          `${baseUrl}/chat/completions`,
+          apiKey,
+          {
             model,
             temperature,
             max_tokens: maxTokens,
@@ -466,31 +581,21 @@ export async function runRealLlm(
               { role: "system", content: systemPrompt },
               { role: "user", content: userPrompt },
             ],
-          }),
-          signal: AbortSignal.timeout(llmTimeoutMs(env, "primary")),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            choices?: Array<{
-              finish_reason?: string;
-              message?: { content?: string };
-            }>;
+          },
+          env,
+          options?.onProgress
+        );
+        if (out.text) {
+          return {
+            text: out.text,
+            engine: model,
+            truncated: out.stalled || isLikelyTruncated(out.text, out.finishReason),
           };
-          const choice = data.choices?.[0];
-          const text = choice?.message?.content?.trim();
-          if (text) {
-            return {
-              text,
-              engine: model,
-              truncated: isLikelyTruncated(text, choice?.finish_reason),
-            };
-          }
-          attempts.push(`${label}: empty completion`);
-        } else {
-          retryable = res.status === 429 || res.status >= 500;
-          attempts.push(`${label}: HTTP ${res.status}`);
         }
+        attempts.push(`${label}: empty completion`);
       } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status !== undefined) retryable = status === 429 || status >= 500;
         attempts.push(`${label}: ${err instanceof Error ? err.message : "request failed"}`);
       }
       if (!retryable) break;
@@ -498,70 +603,61 @@ export async function runRealLlm(
         await new Promise((resolve) => setTimeout(resolve, LLM_RETRY_BACKOFF_MS * attempt));
       }
     }
+    // Pinned runs (duel builders) must not silently switch to another model.
+    if (options?.pinned) {
+      throw new LlmUnavailableError(
+        `The model ${model} did not answer (${attempts.length} attempts).`,
+        attempts
+      );
+    }
   }
 
-  // 2. Use built-in Cloudflare Workers AI (Qwen 2.5 Coder 32B for apps, Llama 3.3 70B for reasoning)
+  // 2. Cloudflare Workers AI. Only used when no external provider is
+  // configured, or (for non-pinned calls such as the judge) when it failed.
   if (env.AI) {
-    const cfModels = options?.preferCoder
-      ? [
-          {
-            id: "@cf/qwen/qwen2.5-coder-32b-instruct",
-            label: "Qwen 2.5 Coder 32B (Cloudflare AI)",
-            cap: 3200,
-          },
-          {
-            id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-            label: "Llama 3.3 70B (Cloudflare AI)",
-            cap: 3072,
-          },
-          {
-            id: "@cf/meta/llama-3.1-8b-instruct",
-            label: "Llama 3.1 8B (Cloudflare AI)",
-            cap: 2048,
-          },
-        ]
-      : [
-          {
-            id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-            label: "Llama 3.3 70B (Cloudflare AI)",
-            cap: 3072,
-          },
-          {
-            id: "@cf/qwen/qwen2.5-coder-32b-instruct",
-            label: "Qwen 2.5 Coder 32B (Cloudflare AI)",
-            cap: 3072,
-          },
-          {
-            id: "@cf/meta/llama-3.1-8b-instruct",
-            label: "Llama 3.1 8B (Cloudflare AI)",
-            cap: 2048,
-          },
-        ];
+    const coder = {
+      id: "@cf/qwen/qwen2.5-coder-32b-instruct",
+      label: "Qwen 2.5 Coder 32B (Cloudflare AI)",
+      cap: 3200,
+    };
+    const general = {
+      id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      label: "Llama 3.3 70B (Cloudflare AI)",
+      cap: 3072,
+    };
+    // Pinned: exactly one model. Otherwise: preferred model first, then the other.
+    const cfModels = options?.pinned
+      ? [options?.preferCoder ? coder : general]
+      : options?.preferCoder
+        ? [coder, general]
+        : [general, coder];
     for (const cfModel of cfModels) {
-      try {
-        const result = await withTimeout(
-          env.AI.run(cfModel.id, {
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userPrompt },
-            ],
-            max_tokens: Math.min(maxTokens, cfModel.cap),
-            temperature,
-          }),
-          llmTimeoutMs(env, "fallback"),
-          cfModel.label
-        );
-        if (result?.response?.trim()) {
-          const text = result.response.trim();
-          return {
-            text,
-            engine: cfModel.label,
-            truncated: isLikelyTruncated(text),
-          };
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          const result = await withTimeout(
+            env.AI.run(cfModel.id, {
+              messages: [
+                { role: "system", content: systemPrompt },
+                { role: "user", content: userPrompt },
+              ],
+              max_tokens: Math.min(maxTokens, cfModel.cap),
+              temperature,
+            }),
+            LLM_CF_TIMEOUT_MS,
+            cfModel.label
+          );
+          if (result?.response?.trim()) {
+            const text = result.response.trim();
+            options?.onProgress?.(text.length);
+            return { text, engine: cfModel.label, truncated: isLikelyTruncated(text) };
+          }
+          attempts.push(`${cfModel.label}: empty response`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : `${cfModel.label} failed`;
+          attempts.push(msg);
+          // Deprecated/unknown model errors will not heal on retry.
+          if (/deprecated|not found|5028/i.test(msg)) break;
         }
-        attempts.push(`${cfModel.label}: empty response`);
-      } catch (err) {
-        attempts.push(err instanceof Error ? err.message : `${cfModel.label} failed`);
       }
     }
   }
@@ -1232,7 +1328,318 @@ async function judgeCompetingOutputs(
   };
 }
 
-async function handleRunMission(request: Request, env: Env): Promise<Response> {
+type ProgressEmit = (event: Record<string, unknown>) => void;
+
+// ---------------------------------------------------------------------------
+// Build -> check -> fix loop
+//
+// The Worker cannot execute the generated app, so "testing" here is a static
+// check that catches the failures we actually see from models: truncated
+// documents, unbalanced scripts, getElementById() calls that point at nothing,
+// inline handlers calling functions that do not exist, external dependencies
+// that will not load inside a sandboxed preview, and blocking dialogs. Each
+// problem is fed back to the same model as a precise repair instruction.
+// ---------------------------------------------------------------------------
+export function lintApp(html: string): string[] {
+  const issues: string[] = [];
+  if (!/<\/html>/i.test(html) || !/<\/body>/i.test(html)) {
+    issues.push("The document is cut off: it must end with </script></body></html>.");
+    return issues;
+  }
+  const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(
+    (m) => m[1]
+  );
+  const js = scripts.join("\n");
+  if (!js.trim()) issues.push("There is no inline <script>, so nothing is interactive.");
+
+  // Bracket balance, ignoring strings, template literals and comments.
+  const stack: string[] = [];
+  const pairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  let i = 0;
+  let broken: string | null = null;
+  while (i < js.length && !broken) {
+    const c = js[i];
+    const n = js[i + 1];
+    if (c === "/" && n === "/") {
+      while (i < js.length && js[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && n === "*") {
+      const end = js.indexOf("*/", i + 2);
+      i = end < 0 ? js.length : end + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      i++;
+      while (i < js.length && js[i] !== c) {
+        if (js[i] === "\\") i++;
+        else if (c !== "`" && js[i] === "\n") break;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if ("([{".includes(c)) stack.push(c);
+    else if (")]}".includes(c)) {
+      if (stack.pop() !== pairs[c]) broken = `Unbalanced "${c}" in the script.`;
+    }
+    i++;
+  }
+  if (!broken && stack.length) broken = `The script is missing ${stack.length} closing bracket(s).`;
+  if (broken) issues.push(broken);
+
+  // getElementById targets must exist (in markup or created in script).
+  const markup = html.replace(/<script[\s\S]*?<\/script>/gi, "");
+  const missingIds = new Set<string>();
+  for (const m of js.matchAll(/getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+    const id = m[1];
+    const inMarkup = new RegExp(`\\bid\\s*=\\s*["']${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`).test(markup);
+    const inScript = js.includes(`id="${id}"`) || js.includes(`id='${id}'`) || js.includes(`.id = '${id}'`) || js.includes(`.id = "${id}"`) || js.includes(`id=\\"${id}\\"`);
+    if (!inMarkup && !inScript) missingIds.add(id);
+  }
+  if (missingIds.size) {
+    issues.push(
+      `The script calls getElementById for ids that do not exist in the page: ${[...missingIds].slice(0, 6).join(", ")}.`
+    );
+  }
+
+  // Inline handlers must call something defined.
+  const missingFns = new Set<string>();
+  for (const m of html.matchAll(/\bon(?:click|change|input|submit|keydown|keyup)\s*=\s*"\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const fn = m[1];
+    if (["this", "event", "return", "if", "window", "document", "alert"].includes(fn)) continue;
+    const defined = new RegExp(`(function\\s+${fn}\\b|\\b(?:const|let|var)\\s+${fn}\\b|\\b${fn}\\s*=|window\\.${fn}\\b)`).test(js);
+    if (!defined) missingFns.add(fn);
+  }
+  if (missingFns.size) {
+    issues.push(`Inline handlers call functions that are not defined: ${[...missingFns].slice(0, 6).join(", ")}.`);
+  }
+
+  if (/<script[^>]+src=["']https?:/i.test(html) || /<link[^>]+href=["']https?:[^"']*\.css/i.test(html)) {
+    issues.push("It loads an external script/stylesheet; the preview is sandboxed and offline-safe, so inline everything.");
+  }
+  if (/\b(alert|confirm|prompt)\s*\(/.test(js)) {
+    issues.push("It uses alert()/confirm()/prompt(), which are blocked in the preview. Use inline UI instead.");
+  }
+  if (/localStorage|sessionStorage/.test(js) && !/try\s*\{[\s\S]{0,400}(localStorage|sessionStorage)|(localStorage|sessionStorage)[\s\S]{0,400}catch/.test(js)) {
+    issues.push("localStorage is used without try/catch; in a sandboxed preview it can throw. Wrap it and fall back to memory.");
+  }
+  return issues;
+}
+
+type BuilderOutcome =
+  | {
+      ok: true;
+      run: LlmResult;
+      finishedMs: number;
+      fixRounds: number;
+      issues: string[];
+      attempts: string[];
+    }
+  | { ok: false; error: string; finishedMs: number; attempts: string[]; fixRounds: 0 };
+
+async function runDuelBuilder(args: {
+  idx: 0 | 1;
+  agentId: number;
+  spec: MutatedSpec;
+  userPrompt: string;
+  mode: "app" | "text";
+  maxTokens: number;
+  env: Env;
+  byok?: { apiKey?: string; baseUrl?: string; model?: string };
+  t0: number;
+  emit?: ProgressEmit;
+}): Promise<BuilderOutcome> {
+  const { idx, agentId, spec, userPrompt, mode, maxTokens, env, byok, t0, emit } = args;
+  const expectedChars = maxTokens * 3.3;
+  const send = (stage: string, extra: Record<string, unknown> = {}) =>
+    emit?.({
+      type: "builder",
+      idx,
+      agentId,
+      name: spec.name,
+      stage,
+      elapsedMs: Date.now() - t0,
+      ...extra,
+    });
+  let lastEmit = 0;
+  try {
+    send("writing", { pct: 2, chars: 0 });
+    let run = await runRealLlm(spec.systemPrompt, userPrompt, env, byok, {
+      maxTokens,
+      preferCoder: mode === "app",
+      pinned: true,
+      onProgress: (chars) => {
+        const now = Date.now();
+        if (now - lastEmit < 350) return;
+        lastEmit = now;
+        send("writing", { chars, pct: Math.min(80, Math.round((chars / expectedChars) * 80)) });
+      },
+    });
+    let fixRounds = 0;
+    let issues: string[] = [];
+    if (mode === "app") {
+      let current = extractHtmlApp(run.text);
+      issues = current.isComplete ? lintApp(current.html) : lintApp(current.html || "");
+      // Up to two repair rounds, each fed the exact failures found.
+      while (issues.length && fixRounds < 2) {
+        fixRounds++;
+        send("fixing", { round: fixRounds, issues: issues.length, pct: 80 + fixRounds * 8 });
+        try {
+          const fixed = await runRealLlm(
+            spec.systemPrompt,
+            `Here is the app you wrote. An automated check found these problems:\n${issues
+              .map((x) => `- ${x}`)
+              .join("\n")}\n\nFix every problem. Keep everything that already works and keep every feature the user asked for. Return the COMPLETE corrected document.\n\nOriginal request:\n${userPrompt.slice(0, 1800)}\n\nCurrent document:\n${current.html.slice(0, 15000)}`,
+            env,
+            byok,
+            { maxTokens, temperature: 0.25, preferCoder: true, pinned: true }
+          );
+          const next = extractHtmlApp(fixed.text);
+          const nextIssues = next.isComplete ? lintApp(next.html) : ["cut off"];
+          if (next.isComplete && nextIssues.length <= issues.length) {
+            current = next;
+            issues = nextIssues;
+            run = { ...fixed, text: next.html, truncated: false };
+          } else break;
+        } catch {
+          break; // keep the version we have; a failed repair must not cost the build
+        }
+      }
+      if (!current.isComplete) run = { ...run, truncated: true };
+    }
+    send("done", { pct: 100, fixRounds, issues: issues.length });
+    return { ok: true, run, finishedMs: Date.now() - t0, fixRounds, issues, attempts: [] };
+  } catch (err) {
+    const attempts = err instanceof LlmUnavailableError ? err.attempts : [];
+    const error = err instanceof Error ? err.message : "Builder failed";
+    send("failed", { error });
+    return { ok: false, error, finishedMs: Date.now() - t0, attempts, fixRounds: 0 };
+  }
+}
+
+// Verdict used when only one builder produced something: the survivor keeps its output.
+function survivorVerdict(
+  survivor: 0 | 1,
+  outputs: string[],
+  mode: "app" | "text",
+  builders: readonly [BuilderOutcome, BuilderOutcome]
+): JudgeVerdict {
+  const dead = survivor === 0 ? 1 : 0;
+  const audit = mode === "app" ? auditAppCode(outputs[survivor]) : undefined;
+  const score = audit ? Math.max(60, Math.min(92, audit.deterministicScore)) : 78;
+  const axes: QualityAxes = {
+    completeness: audit?.isComplete ? 85 : 55,
+    craft: audit?.hasCssVars ? 82 : 70,
+    functionality: audit && audit.listenerCount >= 3 ? 82 : 68,
+    novelty: 70,
+  };
+  const failed = builders[dead];
+  const reason = failed.ok ? "did not finish" : failed.error;
+  const deadAxes: QualityAxes = { completeness: 30, craft: 30, functionality: 30, novelty: 30 };
+  const survived = `Survived: the other builder ${reason}, so this build was kept instead of failing the run.`;
+  const lost = `Did not finish (${reason}). Its rival's build was kept.`;
+  return {
+    winnerIndex: survivor,
+    scoreA: survivor === 0 ? score : 30,
+    scoreB: survivor === 1 ? score : 30,
+    axesA: survivor === 0 ? axes : deadAxes,
+    axesB: survivor === 1 ? axes : deadAxes,
+    critiqueA: survivor === 0 ? survived : lost,
+    critiqueB: survivor === 1 ? survived : lost,
+    nextGenGradient:
+      "Keep the build reliable: finish the full document, wire every requested feature, and verify controls before returning.",
+    judgeConsensus: "Won by survival: only one builder produced a finished app.",
+    rubricChecks: [],
+    auditA: survivor === 0 ? audit : undefined,
+    auditB: survivor === 1 ? audit : undefined,
+  };
+}
+
+// The reply the user reads. It must answer the details they asked for, in plain
+// words, and be honest about anything that is partial or missing.
+async function composeBuilderReply(
+  userPrompt: string,
+  html: string,
+  env: Env,
+  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+): Promise<{ reply: string; requirements: Array<{ requirement: string; status: string; how: string }> } | null> {
+  try {
+    const { text } = await runRealLlm(
+      `You are the builder who just shipped a small web app, writing the hand-off note to the person who asked for it. Write like a thoughtful senior colleague: warm, direct, specific. Rules: (1) respond to the exact details they asked for, using their own words, names and numbers; (2) never open with "I have built", "as requested", praise or filler; open with what they can now do, e.g. "Add a habit, tap any of the last seven days to check it off, and the weekday chart redraws."; (3) say plainly what works and how to use it, in 2-4 short sentences; (4) if anything they asked for is only partly done, or not done, say so and why; do not claim features the code does not contain; (5) no markdown headings, no emojis. Respond ONLY with JSON: {"reply":"the note","requirements":[{"requirement":"a concrete thing they asked for","status":"done"|"partial"|"missing","how":"one short clause pointing at where it lives in the app"}]}. List every distinct requirement in the request (max 8).`,
+      `What they asked for:\n${userPrompt.slice(0, 1500)}\n\nThe app as built:\n${html.slice(0, 12000)}`,
+      env,
+      byok,
+      { maxTokens: 900, temperature: 0.3, pinned: false }
+    );
+    const m = text.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const parsed = JSON.parse(m[0]) as {
+      reply?: string;
+      requirements?: Array<{ requirement?: string; status?: string; how?: string }>;
+    };
+    if (!parsed.reply) return null;
+    return {
+      reply: parsed.reply.trim(),
+      requirements: (parsed.requirements || [])
+        .filter((r) => r.requirement)
+        .slice(0, 8)
+        .map((r) => ({
+          requirement: String(r.requirement),
+          status: ["done", "partial", "missing"].includes(String(r.status)) ? String(r.status) : "partial",
+          how: String(r.how || ""),
+        })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Server-sent events wrapper: the same mission, but the client sees live
+// per-builder progress. Events: "progress" (phase/builder/model) then one
+// "result" (the normal JSON body) or "error".
+async function streamMission(request: Request, env: Env): Promise<Response> {
+  // Read the body before the response starts: workerd may drop the request body afterwards.
+  const bodyText = await request.text();
+  const replay = new Request(request.url, { method: "POST", headers: request.headers, body: bodyText });
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  const send = (event: string, data: unknown) =>
+    writer.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)).catch(() => {});
+  const heartbeat = setInterval(() => {
+    writer.write(enc.encode(`: keep-alive\n\n`)).catch(() => {});
+  }, 10000);
+  (async () => {
+    try {
+      await send("progress", { type: "phase", phase: "starting", elapsedMs: 0 });
+      const res = await handleRunMission(replay, env, (e) => void send("progress", e));
+      const body = await res.json();
+      await send(res.ok ? "result" : "error", { status: res.status, ...(res.ok ? { body } : body) });
+    } catch (err) {
+      await send("error", { status: 500, error: err instanceof Error ? err.message : "Mission failed." });
+    } finally {
+      clearInterval(heartbeat);
+      await writer.close().catch(() => {});
+    }
+  })();
+  return new Response(readable, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
+
+
+async function handleRunMission(
+  request: Request,
+  env: Env,
+  emit?: ProgressEmit
+): Promise<Response> {
+  const t0 = Date.now();
   try {
     const body = (await request.json()) as Partial<RunRequestBody>;
     if (!body.prompt?.trim() || !body.parent) {
@@ -1304,7 +1711,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           ? `Build a complete, genuinely useful, interactive single-file web application for this request:\n\n${body.prompt.trim()}\n\n${APP_OUTPUT_CONTRACT}`
           : body.prompt.trim();
 
-    const specialistMaxTokens = mode === "app" ? 4000 : 2400;
+    const specialistMaxTokens = mode === "app" ? 6000 : 2400;
 
     // Fast path: Direct Specialist Run (no mutation, lowest cost, zero unnecessary breeding)
     if (executionMode === "direct") {
@@ -1430,6 +1837,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     }
 
     // 0. Real LLM Genetic Mutation (GEPA + PromptBreeder + DNS Organic Speciation + Skill Splicing)
+    emit?.({ type: "phase", phase: "evolving", elapsedMs: Date.now() - t0 });
     const specs = await evolveChildGenomes(
       parent,
       body.prompt.trim(),
@@ -1441,64 +1849,68 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       gepaDiagnostics
     );
 
-    // 1. Run BOTH evolved AI specialists AND publish anonymized DNA + encrypted mission to Walrus in parallel
-    const [missionBlobRaw, dnaBlob0, dnaBlob1, runA, runB] = await Promise.all([
+    // 1. Run BOTH evolved builders AND publish anonymized DNA + encrypted mission to Walrus in parallel.
+    // Both builders use the SAME model (pinned): the duel is a contest of prompts, not models.
+    // A builder that fails or stalls does not fail the run: the other one survives.
+    emit?.({ type: "phase", phase: "building", elapsedMs: Date.now() - t0 });
+    const builderModel = resolveLlmTarget(env, byok);
+    emit?.({
+      type: "model",
+      model: builderModel.apiKey ? builderModel.model : "Cloudflare Workers AI",
+    });
+    const runBuilder = (idx: 0 | 1) =>
+      runDuelBuilder({
+        idx,
+        agentId: baseAgentId + idx,
+        spec: specs[idx],
+        userPrompt: specialistUserPrompt,
+        mode,
+        maxTokens: specialistMaxTokens,
+        env,
+        byok,
+        t0,
+        emit,
+      });
+    const dnaPayload = (idx: 0 | 1) =>
+      JSON.stringify(
+        {
+          schema: "mitosis.agent.v2",
+          id: baseAgentId + idx,
+          parentId: parent.id,
+          generation: parent.generation + 1,
+          operator: specs[idx].operator,
+          name: specs[idx].name,
+          role: specs[idx].role,
+          mutationThesis: specs[idx].mutationThesis,
+          mutationDiff: specs[idx].mutationDiff,
+          systemPrompt: specs[idx].systemPrompt,
+          createdAt,
+        },
+        null,
+        2
+      );
+    const [missionBlobRaw, dnaBlob0, dnaBlob1, builderA, builderB] = await Promise.all([
       publishToWalrus(
         sealedMission ? sealedMission.sealedJson : rawMissionJson,
         "application/json",
         env
       ),
-      publishToWalrus(
-        JSON.stringify(
-          {
-            schema: "mitosis.agent.v2",
-            id: baseAgentId,
-            parentId: parent.id,
-            generation: parent.generation + 1,
-            operator: specs[0].operator,
-            name: specs[0].name,
-            role: specs[0].role,
-            mutationThesis: specs[0].mutationThesis,
-            mutationDiff: specs[0].mutationDiff,
-            systemPrompt: specs[0].systemPrompt,
-            createdAt,
-          },
-          null,
-          2
-        ),
-        "application/json",
-        env
-      ),
-      publishToWalrus(
-        JSON.stringify(
-          {
-            schema: "mitosis.agent.v2",
-            id: baseAgentId + 1,
-            parentId: parent.id,
-            generation: parent.generation + 1,
-            operator: specs[1].operator,
-            name: specs[1].name,
-            role: specs[1].role,
-            mutationThesis: specs[1].mutationThesis,
-            mutationDiff: specs[1].mutationDiff,
-            systemPrompt: specs[1].systemPrompt,
-            createdAt,
-          },
-          null,
-          2
-        ),
-        "application/json",
-        env
-      ),
-      runRealLlm(specs[0].systemPrompt, specialistUserPrompt, env, byok, {
-        maxTokens: specialistMaxTokens,
-        preferCoder: mode === "app",
-      }),
-      runRealLlm(specs[1].systemPrompt, specialistUserPrompt, env, byok, {
-        maxTokens: specialistMaxTokens,
-        preferCoder: mode === "app",
-      }),
+      publishToWalrus(dnaPayload(0), "application/json", env),
+      publishToWalrus(dnaPayload(1), "application/json", env),
+      runBuilder(0),
+      runBuilder(1),
     ]);
+    const builders = [builderA, builderB] as const;
+    if (!builderA.ok && !builderB.ok) {
+      throw new LlmUnavailableError(
+        "Both builders failed before producing an app. The run was stopped before publishing; retry in a moment.",
+        [...builderA.attempts, ...builderB.attempts]
+      );
+    }
+    const survivorIdx: 0 | 1 | null =
+      builderA.ok && builderB.ok ? null : builderA.ok ? 0 : 1;
+    const runA = builderA.ok ? builderA.run : { text: "", engine: builderB.ok ? builderB.run.engine : "", truncated: true };
+    const runB = builderB.ok ? builderB.run : { text: "", engine: builderA.ok ? builderA.run.engine : "", truncated: true };
 
     const missionBlob: StoredBlob = { ...missionBlobRaw, encrypted: isPrivate };
 
@@ -1541,19 +1953,24 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       mode === "app" ? !extractedB?.isComplete : runB.truncated,
     ];
 
-    // 2. Cascaded Position-Swapped Disjoint-Family PoLL + DynamicRubric + Golden Anchor Calibration
-    const verdict = await judgeCompetingOutputs(
-      body.prompt.trim(),
-      spawnedChildren[0].name,
-      outputs[0],
-      spawnedChildren[1].name,
-      outputs[1],
-      env,
-      byok,
-      truncatedFlags,
-      mode,
-      goldenAnchors
-    );
+    // 2. Cascaded Position-Swapped Disjoint-Family PoLL + DynamicRubric + Golden Anchor Calibration.
+    // Survivor rule: if one builder failed or timed out, its rival's output is kept and no judging is needed.
+    emit?.({ type: "phase", phase: "judging", elapsedMs: Date.now() - t0 });
+    const verdict: JudgeVerdict =
+      survivorIdx === null
+        ? await judgeCompetingOutputs(
+            body.prompt.trim(),
+            spawnedChildren[0].name,
+            outputs[0],
+            spawnedChildren[1].name,
+            outputs[1],
+            env,
+            byok,
+            truncatedFlags,
+            mode,
+            goldenAnchors
+          )
+        : survivorVerdict(survivorIdx, outputs, mode, builders);
 
     const winnerIdx = verdict.winnerIndex;
     const loserIdx = winnerIdx === 0 ? 1 : 0;
@@ -1562,6 +1979,7 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
     let computeTier: string;
     let finalDeliverable = outputs[winnerIdx];
 
+    emit?.({ type: "phase", phase: "polishing", elapsedMs: Date.now() - t0 });
     if (budgetUsdc >= 1.0) {
       computeTier = "Pro Tournament (2 Specialists + Judge + Red-Team Synthesis Pass)";
       try {
@@ -1569,14 +1987,17 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           mode === "app"
             ? `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival app builder. Perform a Deep Synthesis & Polish pass: merge the best UX/feature ideas from the rival app, fix every flaw identified by the Judge, and return a complete, bug-free, upgraded single-file HTML5 app.`
             : `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, complete, well-finished final Markdown report.`,
-          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx]}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
+          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx] || "(rival did not finish)"}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5, preferCoder: mode === "app" }
+          { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5, preferCoder: mode === "app", pinned: true }
         );
         if (mode === "app") {
           const ext = extractHtmlApp(synthesis.text);
-          if (ext.isComplete || truncatedFlags[winnerIdx]) {
+          if (
+            (ext.isComplete && lintApp(ext.html).length <= lintApp(finalDeliverable).length) ||
+            (truncatedFlags[winnerIdx] && ext.isComplete)
+          ) {
             finalDeliverable = ext.html;
           }
         } else if (!synthesis.truncated || truncatedFlags[winnerIdx]) {
@@ -1595,11 +2016,14 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
           `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
-          { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5, preferCoder: mode === "app" }
+          { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5, preferCoder: mode === "app", pinned: true }
         );
         if (mode === "app") {
           const ext = extractHtmlApp(refined.text);
-          if (ext.isComplete || truncatedFlags[winnerIdx]) {
+          if (
+            (ext.isComplete && lintApp(ext.html).length <= lintApp(finalDeliverable).length) ||
+            (truncatedFlags[winnerIdx] && ext.isComplete)
+          ) {
             finalDeliverable = ext.html;
           }
         } else if (!refined.truncated || truncatedFlags[winnerIdx]) {
@@ -1686,6 +2110,13 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
         fullOutput: winnerIdx === 0 ? finalDeliverable : outputs[0],
+        finishedMs: builders[0].finishedMs,
+        buildStatus: builders[0].ok ? ("finished" as const) : ("failed" as const),
+        buildNote: builders[0].ok
+          ? builders[0].fixRounds > 0
+            ? `Self-repaired ${builders[0].fixRounds}x`
+            : "First build passed checks"
+          : builders[0].error,
       },
       {
         agentId: spawnedChildren[1].id,
@@ -1701,6 +2132,13 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,
         fullOutput: winnerIdx === 1 ? finalDeliverable : outputs[1],
+        finishedMs: builders[1].finishedMs,
+        buildStatus: builders[1].ok ? ("finished" as const) : ("failed" as const),
+        buildNote: builders[1].ok
+          ? builders[1].fixRounds > 0
+            ? `Self-repaired ${builders[1].fixRounds}x`
+            : "First build passed checks"
+          : builders[1].error,
       },
     ];
 
@@ -1788,8 +2226,16 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       env
     );
 
+    emit?.({ type: "phase", phase: "publishing", elapsedMs: Date.now() - t0 });
+    const builderReply =
+      mode === "app"
+        ? await composeBuilderReply(body.prompt.trim(), finalDeliverable, env, byok)
+        : null;
+    const firstFinisher: 0 | 1 =
+      survivorIdx !== null ? survivorIdx : builderA.finishedMs <= builderB.finishedMs ? 0 : 1;
+
     return Response.json({
-      modelEngine: runA.engine,
+      modelEngine: survivorIdx === null || survivorIdx === 0 ? runA.engine : runB.engine,
       computeTier,
       spawnedChildren,
       mission: {
@@ -1803,7 +2249,12 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
         computeTier,
         isPrivate,
         decryptionKey: sealedDeliverable?.keyBase64,
-        modelEngine: runA.engine,
+        modelEngine: survivorIdx === null || survivorIdx === 0 ? runA.engine : runB.engine,
+        builderReply: builderReply?.reply,
+        requirements: builderReply?.requirements,
+        survivor: survivorIdx === null ? undefined : spawnedChildren[survivorIdx].id,
+        firstFinisherAgentId: spawnedChildren[firstFinisher].id,
+        totalMs: Date.now() - t0,
         prompt: body.prompt.trim(),
         budgetUsdc,
         actualCostUsdc: metering.actualCostUsdc,
@@ -1897,8 +2348,38 @@ export default {
       });
     }
 
+    // Ops check: can this deployment reach the configured model provider? Never returns the key.
+    if (url.pathname === "/api/llm-check" && request.method === "GET") {
+      const t = resolveLlmTarget(env);
+      if (!t.apiKey) {
+        return Response.json({ ok: false, keyConfigured: false, baseUrl: t.baseUrl, model: t.model });
+      }
+      try {
+        const r = await fetch(`${t.baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${t.apiKey}` },
+          signal: AbortSignal.timeout(8000),
+        });
+        const text = (await r.text()).replace(/\s+/g, " ").slice(0, 200);
+        return Response.json({
+          ok: r.ok,
+          keyConfigured: true,
+          keyLength: t.apiKey.length,
+          status: r.status,
+          baseUrl: t.baseUrl,
+          model: t.model,
+          body: r.ok ? undefined : text,
+          via: r.ok ? undefined : { server: r.headers.get("server"), cfRay: !!r.headers.get("cf-ray"), contentType: r.headers.get("content-type"), poweredBy: r.headers.get("x-powered-by") },
+        });
+      } catch (err) {
+        return Response.json({ ok: false, keyConfigured: true, error: err instanceof Error ? err.message : "fetch failed" });
+      }
+    }
+
     if (url.pathname === "/api/missions/run" && request.method === "POST") {
-      return handleRunMission(request, env);
+      const wantsStream =
+        url.searchParams.get("stream") === "1" ||
+        (request.headers.get("accept") || "").includes("text/event-stream");
+      return wantsStream ? streamMission(request, env) : handleRunMission(request, env);
     }
 
     if (url.pathname.startsWith("/api/blobs/") && request.method === "GET") {

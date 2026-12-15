@@ -7,43 +7,55 @@
   --space-lg: 24px;
   --space-xl: 40px;
   --space-2xl: 64px;
-  --space-3xl: 96px;
+  --space-3xl: 112px;
 
-  --text-xs: 0.8125rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.5rem;
-  --text-2xl: 2rem;
-  --text-display: clamp(2.75rem, 5vw + 1rem, 4.75rem);
-  --text-section: clamp(2rem, 2.5vw + 0.75rem, 2.85rem);
+  --text-xs: 0.78rem;
+  --text-sm: 0.9rem;
+  --text-md: 1.05rem;
+  --text-lg: 1.3rem;
+  --text-xl: 1.6rem;
+  --text-2xl: 2.2rem;
+  --text-display: clamp(3.4rem, 9vw, 8.6rem);
+  --text-section: clamp(2.6rem, 5vw, 4.6rem);
 
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --dur-micro: 120ms;
   --dur-short: 220ms;
 
-  --container: 1360px;
-  --gutter: 56px;
+  --container: 1320px;
+  --gutter: clamp(20px, 4vw, 56px);
 
-  --color-paper: oklch(97.8% 0.005 162);
-  --color-paper-2: oklch(94.8% 0.008 162);
-  --color-paper-3: oklch(91.4% 0.010 162);
-  --color-ink: oklch(17% 0.011 162);
-  --color-ink-2: oklch(34% 0.011 162);
-  --color-muted: oklch(46% 0.011 162);
-  --color-rule: oklch(85.5% 0.010 162);
-  --color-accent: oklch(42% 0.12 162);
-  --color-accent-hover: oklch(36% 0.13 162);
-  --color-accent-ink: oklch(98% 0.005 162);
-  --color-focus: oklch(42% 0.16 162);
-  --color-pruned: oklch(50% 0.15 24);
+  /* Riso specimen palette: newsprint ground, ink black, cobalt, sun yellow, vermilion. */
+  --color-paper: #f3eee4;
+  --color-paper-2: #ebe4d6;
+  --color-paper-3: #ddd4c1;
+  --color-card: #fffcf5;
+  --color-ink: #151413;
+  --color-ink-2: #3b3934;
+  --color-muted: #6e6a60;
+  --color-rule: #151413;
+  --color-accent: #ff4b2b;
+  --color-accent-hover: #e53a1a;
+  --color-accent-ink: #151413;
+  --color-accent-text: #c52a10;
+  --color-blue: #2340d8;
+  --color-yellow: #ffc81e;
+  --color-focus: #2340d8;
+  --color-pruned: #8c877b;
+  --color-cell-a: #ffc81e;
+  --color-cell-b: #8fa9ff;
+  --color-cell-ink: #151413;
 
-  --font-display: "Rethink Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
 
-  --radius-card: 6px;
-  --rule-hair: 1px;
+  --radius-card: 0px;
+  --radius-pill: 0px;
+  --border-strong: 2px solid var(--color-ink);
+  --shadow-pop: 6px 6px 0 var(--color-ink);
+  --shadow-pop-sm: 4px 4px 0 var(--color-ink);
+  --rule-hair: 2px;
   --z-sticky-nav: 300;
   --z-modal: 400;
 }

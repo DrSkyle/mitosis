@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CellMark } from "./CellMark";
 
 export interface StaticAppAudit {
   isComplete: boolean;
@@ -152,9 +153,9 @@ export function AppPreviewArena({
             : "health-strip health-strip--ok mono"
         }
       >
-        <span>{errCount === 0 ? "✓ 0 JS errors" : `✗ ${errCount} JS error${errCount > 1 ? "s" : ""}`}</span>
+        <span>{errCount === 0 ? "No JS errors" : `${errCount} JS error${errCount > 1 ? "s" : ""}`}</span>
         <span>· {controls} controls</span>
-        <span>· {t?.overflowX ? "⚠ overflow-x" : "clean viewport"}</span>
+        <span>· {t?.overflowX ? "Sideways overflow" : "Fits the viewport"}</span>
         <span>· slop {slop}%</span>
         {t && t.mutations > 0 ? <span>· {t.mutations} live DOM updates</span> : null}
       </div>
@@ -164,6 +165,10 @@ export function AppPreviewArena({
   return (
     <div className="app-arena">
       <div className="app-arena-toolbar">
+        <p className="app-arena-intro">
+          Both builders got the same brief. Compare the two live previews, then
+          breed the winner into the next generation.
+        </p>
         <div className="preset-row">
           <button
             type="button"
@@ -201,7 +206,7 @@ export function AppPreviewArena({
               className="preset-btn"
               onClick={() => openHtmlInNewTab(selected.fullOutput || "")}
             >
-              Open Fullscreen ↗
+              Open fullscreen
             </button>
             <button
               type="button"
@@ -237,11 +242,15 @@ export function AppPreviewArena({
                 className={isWinner ? "app-pane app-pane--winner" : "app-pane"}
               >
                 <div className="app-pane-head">
-                  <div>
+                  <div className="app-pane-id">
+                    <CellMark variant={isWinner ? "winner" : "pruned"} size={34} />
                     <strong className="app-pane-title">{cand.agentName}</strong>
+                    <span className={isWinner ? "app-tag app-tag--win" : "app-tag"}>
+                      {isWinner ? "Winner" : "Pruned"}
+                    </span>
                     <span className="app-pane-meta mono">
                       {" "}
-                      · {cand.score}/100 ({isWinner ? "winner" : "pruned"})
+                      · {cand.score}/100
                     </span>
                   </div>
                   <div className="app-pane-actions">
@@ -260,7 +269,7 @@ export function AppPreviewArena({
                       className="blob-button mono"
                       onClick={() => openHtmlInNewTab(html)}
                     >
-                      New tab ↗
+                      Open in tab
                     </button>
                     {!isWinner ? (
                       <button

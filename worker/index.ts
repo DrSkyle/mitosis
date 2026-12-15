@@ -23,6 +23,7 @@ interface Env {
   LLM_API_KEY?: string;
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
+  LLM_TIMEOUT_MS?: string;
 }
 
 interface SkillGeneInput {
@@ -392,7 +393,42 @@ function isLikelyTruncated(text: string, finishReason?: string): boolean {
   return false;
 }
 
-async function runRealLlm(
+// Backend resilience for model calls. Every provider attempt has a hard
+// timeout so one stalled upstream cannot hold a mission open until the Worker
+// is killed. Transient failures (timeouts, network errors, 429 and 5xx) are
+// retried with a short backoff. When every provider fails, the caller gets an
+// LlmUnavailableError, which the mission handler maps to a retryable 503.
+export class LlmUnavailableError extends Error {
+  readonly retryable = true;
+  readonly code = "LLM_UNAVAILABLE";
+  constructor(message: string, readonly attempts: string[] = []) {
+    super(message);
+    this.name = "LlmUnavailableError";
+  }
+}
+
+const LLM_DEFAULT_PRIMARY_TIMEOUT_MS = 35000;
+const LLM_DEFAULT_FALLBACK_TIMEOUT_MS = 25000;
+const LLM_PRIMARY_MAX_ATTEMPTS = 2;
+const LLM_RETRY_BACKOFF_MS = 400;
+
+function llmTimeoutMs(env: Env, kind: "primary" | "fallback"): number {
+  const override = Number(env.LLM_TIMEOUT_MS);
+  if (Number.isFinite(override) && override > 0) return override;
+  return kind === "primary" ? LLM_DEFAULT_PRIMARY_TIMEOUT_MS : LLM_DEFAULT_FALLBACK_TIMEOUT_MS;
+}
+
+// Races a promise against a timer. Used for Workers AI, whose run() call does
+// not accept an AbortSignal.
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+export async function runRealLlm(
   systemPrompt: string,
   userPrompt: string,
   env: Env,
@@ -408,46 +444,59 @@ async function runRealLlm(
   const model = byok?.model?.trim() || env.LLM_MODEL?.trim() || "gpt-4o-mini";
   const maxTokens = options?.maxTokens ?? 2400;
   const temperature = options?.temperature ?? 0.7;
+  const attempts: string[] = [];
 
-  // 1. Use BYOK or configured OpenAI-compatible API if provided
+  // 1. Use BYOK or configured OpenAI-compatible API, with bounded retries
   if (apiKey) {
-    try {
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature,
-          max_tokens: maxTokens,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(35000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{
-            finish_reason?: string;
-            message?: { content?: string };
-          }>;
-        };
-        const choice = data.choices?.[0];
-        const text = choice?.message?.content?.trim();
-        if (text) {
-          return {
-            text,
-            engine: model,
-            truncated: isLikelyTruncated(text, choice?.finish_reason),
+    for (let attempt = 1; attempt <= LLM_PRIMARY_MAX_ATTEMPTS; attempt++) {
+      const label = `primary (${model}) attempt ${attempt}`;
+      let retryable = true;
+      try {
+        const res = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            temperature,
+            max_tokens: maxTokens,
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+          }),
+          signal: AbortSignal.timeout(llmTimeoutMs(env, "primary")),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            choices?: Array<{
+              finish_reason?: string;
+              message?: { content?: string };
+            }>;
           };
+          const choice = data.choices?.[0];
+          const text = choice?.message?.content?.trim();
+          if (text) {
+            return {
+              text,
+              engine: model,
+              truncated: isLikelyTruncated(text, choice?.finish_reason),
+            };
+          }
+          attempts.push(`${label}: empty completion`);
+        } else {
+          retryable = res.status === 429 || res.status >= 500;
+          attempts.push(`${label}: HTTP ${res.status}`);
         }
+      } catch (err) {
+        attempts.push(`${label}: ${err instanceof Error ? err.message : "request failed"}`);
       }
-    } catch {
-      // Fall through to Cloudflare Workers AI
+      if (!retryable) break;
+      if (attempt < LLM_PRIMARY_MAX_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, LLM_RETRY_BACKOFF_MS * attempt));
+      }
     }
   }
 
@@ -490,14 +539,18 @@ async function runRealLlm(
         ];
     for (const cfModel of cfModels) {
       try {
-        const result = await env.AI.run(cfModel.id, {
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-          max_tokens: Math.min(maxTokens, cfModel.cap),
-          temperature,
-        });
+        const result = await withTimeout(
+          env.AI.run(cfModel.id, {
+            messages: [
+              { role: "system", content: systemPrompt },
+              { role: "user", content: userPrompt },
+            ],
+            max_tokens: Math.min(maxTokens, cfModel.cap),
+            temperature,
+          }),
+          llmTimeoutMs(env, "fallback"),
+          cfModel.label
+        );
         if (result?.response?.trim()) {
           const text = result.response.trim();
           return {
@@ -506,14 +559,18 @@ async function runRealLlm(
             truncated: isLikelyTruncated(text),
           };
         }
-      } catch {
-        // Try next fallback model
+        attempts.push(`${cfModel.label}: empty response`);
+      } catch (err) {
+        attempts.push(err instanceof Error ? err.message : `${cfModel.label} failed`);
       }
     }
   }
 
-  throw new Error(
-    "No AI model available. Add an OpenAI/OpenRouter key or enable Cloudflare Workers AI."
+  throw new LlmUnavailableError(
+    attempts.length
+      ? `All model providers failed (${attempts.length} attempts). The run was stopped before publishing; retry in a moment.`
+      : "No AI model available. Add an OpenAI/OpenRouter key or enable Cloudflare Workers AI.",
+    attempts
   );
 }
 
@@ -1773,6 +1830,12 @@ async function handleRunMission(request: Request, env: Env): Promise<Response> {
       },
     });
   } catch (err) {
+    if (err instanceof LlmUnavailableError) {
+      return Response.json(
+        { error: err.message, code: err.code, retryable: true, attempts: err.attempts },
+        { status: 503, headers: { "Retry-After": "30" } }
+      );
+    }
     return Response.json(
       { error: err instanceof Error ? err.message : "Mission execution failed." },
       { status: 500 }

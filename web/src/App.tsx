@@ -1,11 +1,29 @@
+import { BountyBoard, BountyDetail } from "./components/Bounties";
+import {
+  EXAMPLE_BOUNTIES,
+  bountyIdFromPath,
+  fetchSharedBounties,
+  newBountyId,
+  pushSharedBounty,
+  type Bounty,
+} from "./lib/bounties";
+import { publishApp } from "./lib/share";
+import { MyApps, type LibraryApp } from "./components/MyApps";
 import { useEffect, useRef, useState } from "react";
-import type { Address } from "viem";
+import { createPublicClient, formatEther, http, isAddress, zeroAddress, type Address } from "viem";
+import { base, mainnet } from "viem/chains";
 import {
   AppPreviewArena,
   type DynamicRubricItem,
   type StaticAppAudit,
 } from "./components/AppPreviewArena";
-import { CellMark } from "./components/CellMark";
+import { DuelStage } from "./components/DuelStage";
+import {
+  DuelOverlay,
+  PREDICTION_STAKE,
+  type PredictionOutcome,
+} from "./components/DuelOverlay";
+import { PREVIEW_KINDS, PreviewArt, type PreviewKind } from "./components/PreviewArt";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -20,13 +38,16 @@ import {
   arcTestnet,
   connectArcWallet,
   escrowAddress,
+  escrowBountyPrize,
+  payBountyWinner,
   fundMissionOnArc,
   hasConfiguredEscrow,
   truncateAddress,
   truncateBlobId,
 } from "./lib/arc";
+import { BUILDER_EXPECTATIONS, STARTER_TEMPLATES } from "./lib/starterTemplates";
 
-type PageRoute = "/" | "/studio" | "/lineage" | "/proof";
+type PageRoute = "/" | "/studio" | "/bounties" | "/apps" | "/lineage" | "/proof" | "/account";
 
 interface MorseStoredBlob {
   blobId: string;
@@ -88,6 +109,9 @@ interface CandidateEvaluation {
   operator?: string;
   mutationDiff?: string;
   score: number;
+  /** ms from run start until this builder finished (optional, from backend) */
+  finishedMs?: number;
+  buildStatus?: "finished" | "failed";
   axes?: QualityAxes;
   audit?: StaticAppAudit;
   eloAfter?: number;
@@ -96,6 +120,7 @@ interface CandidateEvaluation {
   critique: string;
   outputPreview?: string;
   fullOutput?: string;
+  brief?: string;
 }
 
 interface MissionRecord {
@@ -132,6 +157,8 @@ interface MissionRecord {
     grandparentRoyaltyUsdc: number;
   };
   arcFundingTxHash?: string;
+  firstFinisherAgentId?: number;
+  totalMs?: number;
   createdAt: string;
 }
 
@@ -195,56 +222,91 @@ const INITIAL_AGENTS: AgentNode[] = [
   },
 ];
 
-const APP_USE_CASES = [
-  {
-    id: "focus-app",
-    mode: "app" as const,
-    title: "Focus Timer + Synth Ambience",
-    tagline: "Craft UI builder vs. dark studio creative coder",
-    prompt:
-      "Build an interactive Pomodoro focus timer app with customizable durations, a task checklist, session streak counter, Web Audio gentle chime + brown noise toggle, and keyboard shortcuts (Space to start/pause).",
-  },
-  {
-    id: "pricing-calc",
-    mode: "app" as const,
-    title: "SaaS Pricing & ROI Calculator",
-    tagline: "Editorial Swiss utility vs. interactive visual cockpit",
-    prompt:
-      "Build an interactive SaaS pricing and ROI calculator with monthly/annual billing toggle, team seat slider, usage tier comparison cards, live savings breakdown chart, and instant quote summary export.",
-  },
-  {
-    id: "runway-sim",
-    mode: "app" as const,
-    title: "Startup Runway & Burn Simulator",
-    tagline: "Precision financial tool vs. scenario explorer",
-    prompt:
-      "Build a startup burn-rate and runway simulator with cash balance, editable expense items, MRR growth rate slider, live SVG runway chart showing zero-cash month, and CSV export.",
-  },
-  {
-    id: "kanban-board",
-    mode: "app" as const,
-    title: "Drag-and-Drop Kanban Board",
-    tagline: "Minimalist productivity vs. tactile power workspace",
-    prompt:
-      "Build a drag-and-drop Kanban sprint board with To Do, In Progress, and Done columns, priority badges, add/delete/edit cards, search filter, and card counts per column.",
-  },
-  {
-    id: "pitch-deck",
-    mode: "app" as const,
-    title: "Interactive Pitch Deck Viewer",
-    tagline: "Clean investor deck vs. animated visual showcase",
-    prompt:
-      "Build a 6-slide interactive startup pitch deck viewer with arrow-key navigation, progress bar, animated key metric counters, visual traction chart, and a speaker notes toggle.",
-  },
-  {
-    id: "arcade-game",
-    mode: "app" as const,
-    title: "Playable Neon Brick Breaker",
-    tagline: "Tight arcade physics vs. synthwave juice & combos",
-    prompt:
-      "Build a playable HTML5 Canvas Breakout / Brick Breaker arcade game with mouse and arrow-key paddle control, multi-hit bricks, combo score multiplier, Web Audio retro sound effects, and restart screen.",
-  },
+const APP_USE_CASES = STARTER_TEMPLATES;
+
+const PREVIEW_BY_ID: Record<string, PreviewKind> = {
+  "habit-streaks": "habits",
+  "invoice-builder": "planner",
+  "trip-splitter": "chart",
+  "recipe-scaler": "quiz",
+  "sales-pipeline": "board",
+  "typing-trainer": "typing",
+};
+
+function previewKindFor(uc: { id: string }, index: number): PreviewKind {
+  return PREVIEW_BY_ID[uc.id] ?? PREVIEW_KINDS[index % PREVIEW_KINDS.length];
+}
+
+interface BuilderProgress {
+  stage: string;
+  pct: number;
+  name?: string;
+  round?: number;
+  doneMs?: number;
+}
+interface LiveProgress {
+  a: BuilderProgress | null;
+  b: BuilderProgress | null;
+  model?: string;
+}
+
+async function runMissionRequest(
+  body: unknown,
+  onEvent: (e: Record<string, unknown>) => void
+): Promise<{ ok: boolean; payload: Record<string, unknown> }> {
+  const res = await fetch(`${API_URL}/api/missions/run?stream=1`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+  });
+  const type = res.headers.get("content-type") ?? "";
+  if (!type.includes("text/event-stream") || !res.body) {
+    return { ok: res.ok, payload: (await res.json()) as Record<string, unknown> };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut = buffer.indexOf("\n\n");
+    while (cut !== -1) {
+      const chunk = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      cut = buffer.indexOf("\n\n");
+      let event = "message";
+      let data = "";
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      const parsed = JSON.parse(data) as Record<string, unknown>;
+      if (event === "progress") onEvent(parsed);
+      else if (event === "result") {
+        return { ok: true, payload: (parsed.body ?? {}) as Record<string, unknown> };
+      } else if (event === "error") {
+        return { ok: false, payload: parsed };
+      }
+    }
+  }
+  return { ok: false, payload: { error: "The connection closed before the duel finished. Try again." } };
+}
+
+interface LookupNetwork {
+  id: string;
+  label: string;
+  note: string;
+  explorer: string;
+  chain: "arc" | "mainnet" | "base";
+}
+const LOOKUP_NETWORKS: LookupNetwork[] = [
+  { id: "arc", label: "Arc Testnet", note: "Where Mitosis runs today", explorer: "https://explorer.testnet.arc.io/address/", chain: "arc" },
+  { id: "eth", label: "Ethereum", note: "Balance only", explorer: "https://etherscan.io/address/", chain: "mainnet" },
+  { id: "base", label: "Base", note: "Balance only", explorer: "https://basescan.org/address/", chain: "base" },
 ];
+const PRED_KEY = "mitosis_predictions_v1";
 
 const USE_CASES = [
   {
@@ -291,16 +353,15 @@ const USE_CASES = [
   },
 ];
 
-const PIPELINE_STEPS = [
-  "Escrow USDC budget on Arc Testnet",
-  "Mutate parent DNA into 2 competing specialists",
-  "Publish both Child DNA manifests to Walrus via Morse",
-  "Run both Child Agents head-to-head on your brief",
-  "Score deliverables, prune loser & archive winner on Walrus",
-];
-
 function parseRoute(pathname: string): PageRoute {
-  if (pathname === "/studio" || pathname === "/lineage" || pathname === "/proof") {
+  if (pathname === "/bounties" || pathname.startsWith("/bounties/")) return "/bounties";
+  if (
+    pathname === "/studio" ||
+    pathname === "/apps" ||
+    pathname === "/lineage" ||
+    pathname === "/proof" ||
+    pathname === "/account"
+  ) {
     return pathname;
   }
   return "/";
@@ -333,6 +394,16 @@ export function App() {
   const initial = loadSavedState();
   const [agents, setAgents] = useState<AgentNode[]>(initial.agents);
   const [missions, setMissions] = useState<MissionRecord[]>(initial.missions);
+  const [bounties, setBounties] = useState<Bounty[]>(EXAMPLE_BOUNTIES);
+  const [boardShared, setBoardShared] = useState(false);
+  const [bountyId, setBountyId] = useState<string | null>(() =>
+    bountyIdFromPath(window.location.pathname)
+  );
+  const [bountyError, setBountyError] = useState("");
+  const [postBusy, setPostBusy] = useState(false);
+  const [postError, setPostError] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState("");
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [missionMode, setMissionMode] = useState<"app" | "text">("app");
@@ -348,6 +419,7 @@ export function App() {
   const [budgetUsdc, setBudgetUsdc] = useState<string>("0.15");
   const [byokApiKey, setByokApiKey] = useState<string>("");
   const [byokModel, setByokModel] = useState<string>("gpt-4o-mini");
+  const [byokBaseUrl, setByokBaseUrl] = useState<string>("https://api.openai.com/v1");
 
   const [lineageFilter, setLineageFilter] = useState<"all" | "alive" | "pruned">(
     "all"
@@ -357,6 +429,33 @@ export function App() {
   const [walletAddress, setWalletAddress] = useState<Address | null>(null);
   const [walletBalance, setWalletBalance] = useState<string>("");
   const [walletError, setWalletError] = useState<string>("");
+  const [copiedAddr, setCopiedAddr] = useState(false);
+  const [lookupInput, setLookupInput] = useState("");
+  const [lookupNet, setLookupNet] = useState("arc");
+  const [lookupError, setLookupError] = useState("");
+  const [lookupResult, setLookupResult] = useState<{
+    address: Address;
+    net: LookupNetwork;
+    balance: string | null;
+  } | null>(null);
+  const [duelView, setDuelView] = useState<"closed" | "full" | "min">("closed");
+  const [duelStartedAt, setDuelStartedAt] = useState(0);
+  const [duelPrompt, setDuelPrompt] = useState("");
+  const [duelMissionId, setDuelMissionId] = useState<number | null>(null);
+  const [duelKind, setDuelKind] = useState<PreviewKind>("planner");
+  const [duelPick, setDuelPick] = useState<"a" | "b" | null>(null);
+  const duelPickRef = useRef<"a" | "b" | null>(null);
+  const [live, setLive] = useState<LiveProgress>({ a: null, b: null });
+  const [duelOutcome, setDuelOutcome] = useState<PredictionOutcome>(null);
+  const [points, setPoints] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem(PRED_KEY);
+      return raw ? Number((JSON.parse(raw) as { points?: number }).points ?? 100) : 100;
+    } catch {
+      return 100;
+    }
+  });
+
 
   const [activeJobs, setActiveJobs] = useState<
     Array<{ id: string; prompt: string; mode: "app" | "text"; startedAt: number }>
@@ -371,6 +470,7 @@ export function App() {
   const [activeMissionId, setActiveMissionId] = useState<number | null>(null);
   const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
   const hydratedRef = useRef(false);
+  const bountiesReadyRef = useRef(false);
   const nextIdsRef = useRef({
     agentId: initial.agents.length + 1,
     missionId: initial.missions.length + 1,
@@ -392,10 +492,43 @@ export function App() {
   };
 
   useEffect(() => {
-    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    const onPop = () => {
+      setRoute(parseRoute(window.location.pathname));
+      setBountyId(bountyIdFromPath(window.location.pathname));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [local, remote] = await Promise.all([
+        idbGet<Bounty[]>("bounties_v1"),
+        fetchSharedBounties(),
+      ]);
+      if (cancelled) return;
+      const byId = new Map<string, Bounty>();
+      for (const b of EXAMPLE_BOUNTIES) byId.set(b.id, b);
+      for (const b of local ?? []) byId.set(b.id, b);
+      for (const b of remote.bounties) byId.set(b.id, b);
+      setBoardShared(remote.shared);
+      // A bounty left "running" by a closed tab can be run again.
+      setBounties(
+        Array.from(byId.values()).map((b) =>
+          b.status === "running" ? { ...b, status: "open" as const } : b
+        )
+      );
+      bountiesReadyRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bountiesReadyRef.current) void idbSet("bounties_v1", bounties);
+  }, [bounties]);
 
   // Hydrate full lineage, missions (including full HTML apps), skills, and UI draft from IndexedDB
   useEffect(() => {
@@ -598,6 +731,48 @@ export function App() {
     }
   };
 
+  const runLookup = async (rawAddress: string, netId: string) => {
+    const value = rawAddress.trim();
+    setLookupError("");
+    if (!isAddress(value)) {
+      setLookupResult(null);
+      setLookupError("That doesn't look like an address. It should start with 0x and have 40 more characters.");
+      return;
+    }
+    const net = LOOKUP_NETWORKS.find((n) => n.id === netId) ?? LOOKUP_NETWORKS[0];
+    setLookupResult({ address: value, net, balance: null });
+    window.history.replaceState({}, "", `/account?address=${value}&net=${net.id}`);
+    try {
+      const client =
+        net.chain === "arc"
+          ? arcPublicClient
+          : createPublicClient({
+              chain: net.chain === "base" ? base : mainnet,
+              transport: http(),
+            });
+      const raw = await client.getBalance({ address: value });
+      setLookupResult({
+        address: value,
+        net,
+        balance: Number(formatEther(raw)).toFixed(4),
+      });
+    } catch {
+      setLookupResult({ address: value, net, balance: "unavailable" });
+    }
+  };
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const a = q.get("address");
+    if (a && window.location.pathname === "/account") {
+      setLookupInput(a);
+      const net = q.get("net") ?? "arc";
+      setLookupNet(net);
+      void runLookup(a, net);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const launchUseCase = (
     useCase: { id: string; prompt: string; mode?: "app" | "text" }
   ) => {
@@ -605,6 +780,33 @@ export function App() {
     setSelectedCategory(useCase.id);
     setPrompt(useCase.prompt);
     navigate("/studio");
+  };
+
+  const resolvePrediction = (m: MissionRecord) => {
+    const pick = duelPickRef.current;
+    if (!pick) return;
+    const idA = m.evaluations[0]?.agentId;
+    const idB = m.evaluations[1]?.agentId;
+    let first: "a" | "b" | null = null;
+    if (m.firstFinisherAgentId !== undefined) {
+      first = m.firstFinisherAgentId === idA ? "a" : m.firstFinisherAgentId === idB ? "b" : null;
+    } else {
+      const fa = m.evaluations[0]?.finishedMs;
+      const fb = m.evaluations[1]?.finishedMs;
+      if (fa !== undefined && fb !== undefined && fa !== fb) first = fa < fb ? "a" : "b";
+    }
+    const outcome: PredictionOutcome = first === null ? "void" : first === pick ? "won" : "lost";
+    const delta = outcome === "won" ? PREDICTION_STAKE : outcome === "lost" ? -PREDICTION_STAKE : 0;
+    setDuelOutcome(outcome);
+    setPoints((prev) => {
+      const next = Math.max(0, prev + delta);
+      try {
+        window.localStorage.setItem(PRED_KEY, JSON.stringify({ points: next }));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   };
 
   const executeMission = async (options?: {
@@ -632,6 +834,17 @@ export function App() {
       { id: jobId, prompt: targetPrompt, mode: targetMode, startedAt: Date.now() },
     ]);
     setActiveStep(0);
+    setDuelStartedAt(Date.now());
+    setDuelPrompt(targetPrompt);
+    setDuelMissionId(null);
+    setDuelPick(null);
+    duelPickRef.current = null;
+    setDuelOutcome(null);
+    setLive({ a: null, b: null });
+    setDuelKind(
+      PREVIEW_BY_ID[selectedCategory] ?? PREVIEW_KINDS[selectedCategory.length % PREVIEW_KINDS.length]
+    );
+    setDuelView("full");
 
     let stepTimer: number | undefined;
 
@@ -673,10 +886,8 @@ export function App() {
         .slice(0, 4)
         .map((s) => ({ id: s.id, name: s.name, content: s.content }));
 
-      const res = await fetch(`${API_URL}/api/missions/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { ok, payload: raw } = await runMissionRequest(
+{
           parent: {
             id: parent.id,
             parentId: parent.parentId,
@@ -707,18 +918,40 @@ export function App() {
           budgetUsdc: numericBudget,
           sponsorWallet: walletAddress ?? undefined,
           arcFundingTxHash,
+          // BYOK: sent with this request only. Model and endpoint go along only when a key is given.
           byokApiKey: byokApiKey.trim() || undefined,
-          byokModel: byokModel.trim() || undefined,
-        }),
-      });
-
-      const payload = (await res.json()) as {
+          byokModel: byokApiKey.trim() ? byokModel.trim() || undefined : undefined,
+          byokBaseUrl: byokApiKey.trim() ? byokBaseUrl.trim() || undefined : undefined,
+        },
+        (e) => {
+          if (e.type === "model") {
+            setLive((prev) => ({ ...prev, model: String(e.model ?? "") }));
+          } else if (e.type === "builder") {
+            const side = e.idx === 1 ? "b" : "a";
+            const stage = String(e.stage ?? "");
+            setLive((prev) => ({
+              ...prev,
+              [side]: {
+                stage,
+                pct: Math.max(Number(e.pct ?? 0), prev[side]?.pct ?? 0),
+                name: typeof e.name === "string" ? e.name : prev[side]?.name,
+                round: typeof e.round === "number" ? e.round : prev[side]?.round,
+                doneMs:
+                  stage === "done" || stage === "failed"
+                    ? Number(e.elapsedMs ?? 0)
+                    : prev[side]?.doneMs,
+              },
+            }));
+          }
+        }
+      );
+      const payload = raw as {
         spawnedChildren?: AgentNode[];
         mission?: MissionRecord;
         error?: string;
       };
 
-      if (!res.ok || !payload.mission || !Array.isArray(payload.spawnedChildren)) {
+      if (!ok || !payload.mission || !Array.isArray(payload.spawnedChildren)) {
         throw new Error(payload.error || "Mission execution failed.");
       }
 
@@ -753,6 +986,8 @@ export function App() {
       });
 
       setMissions((prev) => [m, ...prev]);
+      setDuelMissionId(m.id);
+      resolvePrediction(m);
       setActiveMissionId(m.id);
       setSelectedParentId(m.winningAgentId);
       setViewingAgentId(m.winningAgentId);
@@ -774,13 +1009,145 @@ export function App() {
           })
         );
       }
+      return m;
     } catch (err) {
       if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
       setActiveStep(-1);
+      return undefined;
     } finally {
       setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
     }
+  };
+
+  const updateBounty = (id: string, patch: Partial<Bounty>) =>
+    setBounties((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+
+  const openBounty = (id: string | null) => {
+    window.history.pushState({}, "", id ? `/bounties/${id}` : "/bounties");
+    setRoute("/bounties");
+    setBountyId(id);
+    setBountyError("");
+    window.scrollTo({ top: 0 });
+  };
+
+  const postBounty = async (input: {
+    title: string;
+    brief: string;
+    prizeUsdc: number;
+    escrow?: boolean;
+  }): Promise<boolean> => {
+    setPostError("");
+    const id = newBountyId();
+    let escrow: Bounty["escrow"];
+    if (input.escrow && walletAddress) {
+      setPostBusy(true);
+      try {
+        const held = await escrowBountyPrize(walletAddress, input.prizeUsdc, `mitosis_bounty_${id}`);
+        escrow = { missionId: held.missionId, txHash: held.txHash, state: "held" };
+      } catch (err) {
+        setPostBusy(false);
+        setPostError(
+          err instanceof Error ? err.message.split("\n")[0].slice(0, 200) : "The escrow transaction did not go through."
+        );
+        return false;
+      }
+      setPostBusy(false);
+    }
+    const b: Bounty = {
+      id,
+      title: input.title,
+      brief: input.brief,
+      prizeUsdc: input.prizeUsdc,
+      poster: walletAddress ? truncateAddress(walletAddress) : "a visitor",
+      posterWallet: walletAddress ?? undefined,
+      escrow,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    setBounties((prev) => [b, ...prev]);
+    void pushSharedBounty(b);
+    openBounty(b.id);
+    return true;
+  };
+
+  const payBounty = async (id: string) => {
+    const b = bounties.find((x) => x.id === id);
+    if (!b?.escrow || !b.result || !walletAddress || b.escrow.state !== "held") return;
+    setPayError("");
+    setPayBusy(true);
+    try {
+      const owner = isAddress(b.result.ownerWallet ?? "") ? (b.result.ownerWallet as Address) : walletAddress;
+      const payTx = await payBountyWinner(
+        walletAddress,
+        b.escrow.missionId,
+        owner,
+        b.result.builder,
+        b.result.dnaRef || `bounty_${b.id}`,
+        b.result.deliverableRef || b.result.shareUrl || `bounty_${b.id}_result`
+      );
+      const done: Bounty = { ...b, escrow: { ...b.escrow, state: "paid", payTxHash: payTx, paidTo: owner } };
+      updateBounty(id, done);
+      void pushSharedBounty(done);
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message.split("\n")[0].slice(0, 200) : "The payout did not go through.");
+    } finally {
+      setPayBusy(false);
+    }
+  };
+
+  const runBounty = async (id: string) => {
+    const b = bounties.find((x) => x.id === id);
+    if (!b || b.status !== "open") return;
+    setBountyError("");
+    updateBounty(id, { status: "running" });
+    setMissionMode("app");
+    const m = await executeMission({
+      overridePrompt: `${b.title}. ${b.brief}`,
+      overrideMode: "app",
+      overrideExecutionMode: "mutate",
+    });
+    const win = m?.evaluations.find((e) => e.agentId === m.winningAgentId);
+    const html = win?.fullOutput || m?.deliverableMarkdown || "";
+    if (!m || !win || !html) {
+      updateBounty(id, { status: "open" });
+      setBountyError("The competition did not produce a result, so the bounty is still open. Try again.");
+      return;
+    }
+    if (!b.escrow) {
+      // No wallet escrow: credit the winning builder's ledger. Not a real transfer.
+      setAgents((prev) =>
+        prev.map((a) =>
+          a.id === m.winningAgentId
+            ? { ...a, totalEarnedUsdc: Number((a.totalEarnedUsdc + b.prizeUsdc).toFixed(6)) }
+            : a
+        )
+      );
+    }
+    let shareUrl: string | undefined;
+    try {
+      shareUrl = await publishApp(html);
+    } catch {
+      shareUrl = undefined;
+    }
+    const done: Bounty = {
+      ...b,
+      status: "awarded",
+      awardedAt: new Date().toISOString(),
+      result: {
+        html,
+        score: win.score,
+        builder: win.agentName,
+        ownerWallet: isAddress(m.sponsorWallet ?? "") && m.sponsorWallet !== zeroAddress ? m.sponsorWallet : undefined,
+        missionId: m.id,
+        shareUrl,
+        dnaRef: m.missionBlob?.blobId,
+        deliverableRef: m.deliverableBlob?.blobId,
+      },
+    };
+    updateBounty(id, done);
+    void pushSharedBounty(done);
+    setDuelView("closed");
   };
 
   const handleRunMission = async (event: React.FormEvent) => {
@@ -985,6 +1352,16 @@ export function App() {
         .filter((s): s is string => Boolean(s && s !== "auto"))
     )
   ).sort();
+  const libraryApps: LibraryApp[] = missions
+    .filter((m) => m.mode === "app" && m.deliverableMarkdown)
+    .map((m) => ({
+      id: m.id,
+      title: m.prompt.split(/[.\n]/)[0].slice(0, 60) || `App #${m.id}`,
+      prompt: m.prompt,
+      html: m.deliverableMarkdown,
+      createdAt: m.createdAt,
+    }));
+
   const latestMission =
     (activeMissionId !== null
       ? missions.find((m) => m.id === activeMissionId)
@@ -1032,11 +1409,25 @@ export function App() {
     new Set(filteredAgents.map((a) => a.generation))
   ).sort((a, b) => a - b);
 
-  const totalUsdcSettled = missions.reduce(
+  const walrusBlobCount = agents.length + missions.length * 2;
+  const champions = [...agents]
+    .filter((a) => a.alive)
+    .sort((a, b) => (b.tsConservative ?? 0) - (a.tsConservative ?? 0))
+    .slice(0, 3);
+  const myAddr = walletAddress?.toLowerCase();
+  const myBuilders = myAddr
+    ? agents.filter((a) => a.creatorWallet.toLowerCase() === myAddr)
+    : [];
+  const myMissions = myAddr
+    ? missions.filter((m) => m.sponsorWallet?.toLowerCase() === myAddr)
+    : [];
+  const myEarned = myBuilders.reduce((sum, a) => sum + a.totalEarnedUsdc, 0);
+  const myRefunded = myMissions.reduce((sum, m) => sum + (m.refundedUsdc ?? 0), 0);
+  const mySpent = myMissions.reduce(
     (sum, m) => sum + (m.actualCostUsdc ?? m.budgetUsdc),
     0
   );
-  const walrusBlobCount = agents.length + missions.length * 2;
+  const activeTemplate = APP_USE_CASES.find((t) => t.id === selectedCategory);
   const livingAgents = agents.filter((a) => a.alive).length;
   const prunedAgents = agents.filter((a) => !a.alive).length;
 
@@ -1052,15 +1443,18 @@ export function App() {
               navigate("/");
             }}
           >
-            Mitosis
+            Mitosis<i>.</i>
           </a>
 
           <nav className="nav-links" aria-label="Primary">
             {(
               [
                 ["/", "Home"],
-                ["/studio", "Studio"],
-                ["/lineage", "Family tree"],
+                ["/studio", "Make an app"],
+                ["/bounties", "Bounties"],
+                ["/apps", "Your apps"],
+                ["/lineage", "Builders"],
+                ["/account", "Account"],
                 ["/proof", "Proof"],
               ] as const
             ).map(([path, label]) => (
@@ -1087,9 +1481,11 @@ export function App() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => void handleConnect()}
+              onClick={() =>
+                walletAddress ? navigate("/account") : void handleConnect()
+              }
             >
-              {walletAddress ? truncateAddress(walletAddress) : "Connect Arc"}
+              {walletAddress ? truncateAddress(walletAddress) : "Connect wallet"}
             </button>
           </div>
         </div>
@@ -1100,16 +1496,14 @@ export function App() {
           <>
             <section className="hero-section">
               <div className="container hero-top">
-                <div className="hero-copy">
-                  <span className="eyebrow">Evolving AI agents on Arc and Walrus</span>
-                  <h1 className="hero-title">
-                    Two AI helpers compete. You keep the winner.
-                  </h1>
+                <h1 className="hero-title">
+                  Small apps, <em>made by competition.</em>
+                </h1>
+                <div className="hero-side">
                   <p className="hero-subline">
-                    Describe a task, like a trip plan, a resume rewrite, or a
-                    small web app. Mitosis splits one agent into two rivals,
-                    judges their work side by side, and keeps the one that does
-                    it best.
+                    Describe the app you need. Two AI builders each make their
+                    own version, and you keep the one you like. You only pay
+                    for the version you keep.
                   </p>
                   <div className="hero-actions">
                     <button
@@ -1117,14 +1511,14 @@ export function App() {
                       className="btn btn-primary btn-lg"
                       onClick={() => navigate("/studio")}
                     >
-                      Start a round
+                      Make your own
                     </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-lg"
-                      onClick={() => navigate("/lineage")}
+                      onClick={() => navigate("/bounties")}
                     >
-                      See the family tree
+                      Browse bounties
                     </button>
                   </div>
                   {walletError ? (
@@ -1133,67 +1527,81 @@ export function App() {
                     </p>
                   ) : null}
                 </div>
-
-                <div className="hero-art" aria-hidden="true">
-                  <CellMark variant="divide" size={320} />
-                  <div className="hero-tags">
-                    <span className="tag tag--a">Specialist A</span>
-                    <span className="tag tag--b">Specialist B</span>
-                  </div>
-                </div>
               </div>
-
               <div className="container">
-                <div className="stat-strip">
-                  <div className="stat-card">
-                    <span className="stat-label">USDC paid out on Arc</span>
-                    <span className="stat-value mono">
-                      {totalUsdcSettled.toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">DNA files on Walrus</span>
-                    <span className="stat-value mono">{walrusBlobCount}</span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Agents alive / pruned</span>
-                    <span className="stat-value mono">
-                      {livingAgents} / {prunedAgents}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Missions on Arc</span>
-                    <span className="stat-value mono">{onChainMissions}</span>
-                  </div>
+                <p className="stats-line mono">
+                  {Math.max(missions.length, onChainMissions)} duels run ·{" "}
+                  {livingAgents} builders active · {walrusBlobCount} receipts
+                  stored on Walrus
+                </p>
+              </div>
+              <div className="container">
+                <div className="hero-duel" aria-label="Example duel: two builders, same brief">
+                  <figure className="hero-frame hero-frame--a">
+                    <PreviewArt kind="planner" variant="a" />
+                    <figcaption>Builder A</figcaption>
+                  </figure>
+                  <span className="hero-vs">vs</span>
+                  <figure className="hero-frame hero-frame--b">
+                    <PreviewArt kind="planner" variant="b" />
+                    <figcaption>Builder B</figcaption>
+                  </figure>
                 </div>
+                <p className="hero-duel-note">
+                  Example: same brief, same model, two different takes. You keep one.
+                </p>
               </div>
             </section>
 
-            <section className="usecases-section">
+            <section className="gallery-section">
               <div className="container">
                 <div className="section-header">
                   <div>
-                    <h2 className="section-heading">Start with a task</h2>
+                    <h2 className="section-heading">What you can make</h2>
                     <p className="section-note">
-                      Pick one to load a ready-made brief into the studio.
+                      Pick a starting point. Each one opens in the studio with a
+                      ready-to-edit brief.
                     </p>
                   </div>
                 </div>
-
                 <div className="usecase-grid">
-                  {APP_USE_CASES.map((uc) => (
+                  {APP_USE_CASES.map((uc, i) => (
                     <button
                       key={uc.id}
                       type="button"
-                      className="usecase-card"
+                      className={`usecase-card usecase-card--${i % 3}`}
                       onClick={() => launchUseCase(uc)}
                     >
-                      <CellMark variant="single" size={56} />
+                      <span className="usecase-thumb" aria-hidden="true">
+                        <PreviewArt
+                          kind={previewKindFor(uc, i)}
+                          variant={i % 2 ? "b" : "a"}
+                        />
+                      </span>
                       <strong className="usecase-title">{uc.title}</strong>
-                      <span className="usecase-tagline">{uc.tagline}</span>
-                      <span className="usecase-prompt">{uc.prompt}</span>
+                      <span className="usecase-tagline">
+                        {uc.tagline}
+                      </span>
                     </button>
                   ))}
+                </div>
+                <div className="honest-grid">
+                  <div>
+                    <h3>{BUILDER_EXPECTATIONS.headline}</h3>
+                    <ul>
+                      {BUILDER_EXPECTATIONS.promises.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3>Honest limits</h3>
+                    <ul>
+                      {BUILDER_EXPECTATIONS.limits.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               </div>
             </section>
@@ -1201,148 +1609,410 @@ export function App() {
             <section className="how-section">
               <div className="container">
                 <div className="section-header">
-                  <div>
-                    <h2 className="section-heading">How a round works</h2>
-                    <p className="section-note">
-                      Every round leaves a permanent record on Walrus and Arc.
-                    </p>
-                  </div>
+                  <h2 className="section-heading">How it works</h2>
                 </div>
-
                 <div className="steps-grid">
                   <div className="step-cell">
-                    <CellMark variant="divide" size={96} />
-                    <span className="step-num mono">Step 1</span>
-                    <h3 className="step-title">Split</h3>
-                    <p className="step-desc">
-                      One agent becomes two rivals with different strategies.
-                      Both of their DNA files are saved to Walrus.
-                    </p>
+                    <span className="step-num mono">1</span>
+                    <h3 className="step-title">Describe it</h3>
+                    <p className="step-desc">Say what the app should do, in plain words.</p>
                   </div>
                   <div className="step-cell">
-                    <CellMark variant="single" size={96} />
-                    <span className="step-num mono">Step 2</span>
-                    <h3 className="step-title">Compare</h3>
-                    <p className="step-desc">
-                      Both rivals work on your brief. A judge scores the two
-                      results side by side, so you can see the difference.
-                    </p>
+                    <span className="step-num mono">2</span>
+                    <h3 className="step-title">Two builders compete</h3>
+                    <p className="step-desc">Each makes a version. A judge scores both.</p>
                   </div>
                   <div className="step-cell">
-                    <CellMark variant="winner" size={96} />
-                    <span className="step-num mono">Step 3</span>
-                    <h3 className="step-title">Keep the winner</h3>
-                    <p className="step-desc">
-                      The winner earns USDC on Arc and can be bred again. Its
-                      parent and grandparent earn royalties from each new round.
-                    </p>
+                    <span className="step-num mono">3</span>
+                    <h3 className="step-title">Keep your favourite</h3>
+                    <p className="step-desc">Download it. Only the winning version is charged.</p>
                   </div>
                 </div>
               </div>
             </section>
+
+            <section className="money-section">
+              <div className="container money-grid">
+                <div className="money-card money-card--a">
+                  <h3>You keep the change</h3>
+                  <p>
+                    Set a budget cap before you start. Whatever the duel
+                    doesn't use is returned to your wallet, and the receipt
+                    shows exactly what was spent.
+                  </p>
+                </div>
+                <div className="money-card money-card--b">
+                  <h3>Builders earn</h3>
+                  <p>
+                    Every duel makes a new builder, owned by the wallet that
+                    ran it. When a builder wins, or its descendants get hired
+                    later, a share is paid to its owner automatically.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate("/account")}
+                  >
+                    See how earnings work
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section className="champs-section">
+              <div className="container">
+                <div className="section-header">
+                  <div>
+                    <h2 className="section-heading">Top builders</h2>
+                    <p className="section-note">
+                      Ranked by how often they win. Each one has a public owner.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate("/lineage")}
+                  >
+                    All builders
+                  </button>
+                </div>
+                <table className="champ-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Builder</th>
+                      <th>Rating</th>
+                      <th className="hide-sm">Wins</th>
+                      <th className="hide-sm">Owner</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {champions.map((a, i) => (
+                      <tr key={a.id}>
+                        <td className="champ-rank">{i + 1}</td>
+                        <td className="champ-name">{a.name}</td>
+                        <td className="mono">
+                          {a.elo ?? Math.round(1000 + (a.tsConservative ?? 0) * 20)}
+                        </td>
+                        <td className="mono hide-sm">{a.wins}</td>
+                        <td className="mono hide-sm">
+                          <a
+                            href={`${arcTestnet.blockExplorers.default.url}/address/${a.creatorWallet}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {truncateAddress(a.creatorWallet)}
+                          </a>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           </>
+        ) : null}
+
+        {route === "/account" ? (
+          <section className="account-section">
+            <div className="container">
+              <div className="section-header">
+                <div>
+                  <h1 className="section-heading">Accounts</h1>
+                  <p className="section-note">
+                    Look up any address, no wallet needed. Connect only when you
+                    want to run a funded duel or collect earnings.
+                  </p>
+                </div>
+              </div>
+
+              <form
+                className="lookup-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runLookup(lookupInput, lookupNet);
+                }}
+              >
+                <input
+                  type="text"
+                  className="field-input mono"
+                  placeholder="Paste an address, 0x…"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  aria-label="Address to look up"
+                  spellCheck={false}
+                />
+                <select
+                  className="field-input"
+                  value={lookupNet}
+                  onChange={(e) => setLookupNet(e.target.value)}
+                  aria-label="Network"
+                >
+                  {LOOKUP_NETWORKS.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" className="btn btn-primary">
+                  Look up
+                </button>
+              </form>
+              {lookupError ? (
+                <p className="status-line status-line--error" role="status">
+                  {lookupError}
+                </p>
+              ) : null}
+
+              {lookupResult ? (
+                <div className="net-card net-card--live lookup-result">
+                  <span className="net-tag mono">
+                    {lookupResult.net.label} · read-only
+                  </span>
+                  <code className="addr mono">{lookupResult.address}</code>
+                  <div className="lookup-stats">
+                    <div>
+                      <span className="stat-label">Balance</span>
+                      <strong>
+                        {lookupResult.balance ?? "…"}
+                        {lookupResult.balance && lookupResult.balance !== "unavailable"
+                          ? lookupResult.net.chain === "arc"
+                            ? " USDC"
+                            : " ETH"
+                          : ""}
+                      </strong>
+                    </div>
+                    {lookupResult.net.chain === "arc" ? (
+                      <>
+                        <div>
+                          <span className="stat-label">Builders owned</span>
+                          <strong>
+                            {
+                              agents.filter(
+                                (a) =>
+                                  a.creatorWallet.toLowerCase() ===
+                                  lookupResult.address.toLowerCase()
+                              ).length
+                            }
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="stat-label">Earned</span>
+                          <strong>
+                            {agents
+                              .filter(
+                                (a) =>
+                                  a.creatorWallet.toLowerCase() ===
+                                  lookupResult.address.toLowerCase()
+                              )
+                              .reduce((sum, a) => sum + a.totalEarnedUsdc, 0)
+                              .toFixed(3)}{" "}
+                            USDC
+                          </strong>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                  <div className="preset-row">
+                    <a
+                      className="preset-btn"
+                      href={`${lookupResult.net.explorer}${lookupResult.address}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      View on explorer
+                    </a>
+                  </div>
+                  <p className="section-note">
+                    {lookupResult.net.chain === "arc"
+                      ? "Builders and earnings come from duels saved in this browser."
+                      : "Mitosis runs on Arc Testnet today, so only the balance is shown here."}
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="section-header" style={{ marginTop: "var(--space-2xl)" }}>
+                <div>
+                  <h2 className="section-heading">Your wallet</h2>
+                  <p className="section-note">
+                    Your wallet is your account. There is no password, and Mitosis
+                    never holds your money.
+                  </p>
+                </div>
+              </div>
+
+              {!walletAddress ? (
+                <div className="empty-ledger">
+                  <p className="section-note">
+                    Not connected. You only need to connect to sign something,
+                    like funding a duel.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void handleConnect()}
+                  >
+                    Connect wallet
+                  </button>
+                  {walletError ? (
+                    <span className="status-line status-line--error" role="status">
+                      {walletError}
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <>
+                  <div className="net-grid">
+                    <div className="net-card net-card--live">
+                      <span className="net-tag mono">Testnet · live</span>
+                      <strong>{arcTestnet.name}</strong>
+                      <span className="metric-label mono">
+                        Chain {arcTestnet.id} · test USDC, no real value
+                      </span>
+                      <code className="addr mono">{walletAddress}</code>
+                      <div className="preset-row">
+                        <button
+                          type="button"
+                          className="preset-btn"
+                          onClick={async () => {
+                            if (await copyTextReliable(walletAddress)) {
+                              setCopiedAddr(true);
+                              window.setTimeout(() => setCopiedAddr(false), 1500);
+                            }
+                          }}
+                        >
+                          {copiedAddr ? "Copied" : "Copy address"}
+                        </button>
+                        <a
+                          className="preset-btn"
+                          href={`${arcTestnet.blockExplorers.default.url}/address/${walletAddress}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          View on explorer
+                        </a>
+                      </div>
+                    </div>
+                    <div className="net-card">
+                      <span className="net-tag net-tag--off mono">Mainnet · not live yet</span>
+                      <strong>Real money comes later</strong>
+                      <span className="metric-label mono">
+                        Nothing here uses real funds
+                      </span>
+                      <code className="addr mono">{walletAddress}</code>
+                      <p className="section-note">
+                        A wallet address is the same on testnet and mainnet. When
+                        mainnet opens, this address will be your account there
+                        too, and your testnet history stays separate.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="stat-strip">
+                    <div className="stat-card">
+                      <span className="stat-label">Wallet balance</span>
+                      <span className="stat-value">{walletBalance || "0"}</span>
+                      <span className="metric-label mono">test USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Spent on duels</span>
+                      <span className="stat-value">{mySpent.toFixed(2)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Change returned</span>
+                      <span className="stat-value">{myRefunded.toFixed(2)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Builder earnings</span>
+                      <span className="stat-value">{myEarned.toFixed(3)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                  </div>
+
+                  <div className="section-header" style={{ marginTop: "var(--space-2xl)" }}>
+                    <div>
+                      <h2 className="section-heading">Your builders</h2>
+                      <p className="section-note">
+                        Earnings are paid straight to {truncateAddress(walletAddress)} by the
+                        escrow contract. Split per duel: winner, then 7% to the parent, 2.5% to
+                        the grandparent and 0.5% to the founder.
+                      </p>
+                    </div>
+                  </div>
+                  {myBuilders.length === 0 ? (
+                    <div className="empty-ledger">
+                      <p className="section-note">
+                        You don't own a builder yet. Run a duel and its two builders are yours.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => navigate("/studio")}
+                      >
+                        Start a duel
+                      </button>
+                    </div>
+                  ) : (
+                    <table className="champ-table">
+                      <thead>
+                        <tr>
+                          <th>Builder</th>
+                          <th>Status</th>
+                          <th>Wins</th>
+                          <th>Earned (USDC)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {myBuilders.map((a) => (
+                          <tr key={a.id}>
+                            <td className="champ-name">{a.name}</td>
+                            <td className="mono">{a.alive ? "Active" : "Retired"}</td>
+                            <td className="mono">{a.wins}</td>
+                            <td className="mono">{a.totalEarnedUsdc.toFixed(3)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
         ) : null}
 
         {route === "/studio" ? (
           <section className="studio-section">
             <div className="container">
               <div className="section-header">
-                <h1 className="section-heading">Round studio</h1>
-                <p className="section-note">
-                  Pick a task or write your own. Connect Arc Testnet to lock a
-                  test-USDC cap, or just run it without a wallet.
-                </p>
+                <div>
+                  <h1 className="section-heading">What should we build?</h1>
+                  <p className="section-note">
+                    Describe your app, then press start. Two builders do the rest.
+                  </p>
+                </div>
               </div>
 
               <div className="studio-grid">
                 <form className="studio-form" onSubmit={handleRunMission}>
                   <div className="field-group">
-                    <span className="field-label">
-                      Clade speciation (organic emergence or seed your own)
-                    </span>
-                    <div className="preset-row">
-                      <button
-                        type="button"
-                        className={
-                          selectedSquad === "auto"
-                            ? "preset-btn preset-btn--active"
-                            : "preset-btn"
-                        }
-                        onClick={() => setSelectedSquad("auto")}
-                      >
-                        Auto-Emerge (DNS Speciation)
-                      </button>
-                      {emergedClades.map((clade) => (
-                        <button
-                          key={clade}
-                          type="button"
-                          className={
-                            selectedSquad === clade
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
-                          }
-                          onClick={() => setSelectedSquad(clade)}
-                        >
-                          {clade.charAt(0).toUpperCase() + clade.slice(1)}
-                        </button>
-                      ))}
-                      <input
-                        type="text"
-                        className="field-input mono"
-                        style={{ maxWidth: "200px", minHeight: "36px", padding: "4px 10px", fontSize: "0.8rem" }}
-                        placeholder="or seed custom clade…"
-                        value={selectedSquad === "auto" ? "" : selectedSquad}
-                        onChange={(e) =>
-                          setSelectedSquad(
-                            e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
-                          )
-                        }
-                      />
-                    </div>
+                    <label htmlFor="mission-prompt" className="field-label">
+                      {missionMode === "app"
+                        ? "What app should they build?"
+                        : "What should they compete on?"}
+                    </label>
+                    <textarea
+                      id="mission-prompt"
+                      className="field-textarea field-textarea--hero"
+                      value={prompt}
+                      placeholder="A trip expense splitter with a settle-up list and a spend chart…"
+                      onChange={(e) => setPrompt(e.target.value)}
+                      required
+                    />
                   </div>
 
-                  <div className="mode-switcher" role="tablist" aria-label="Mission mode">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "app"}
-                      className={
-                        missionMode === "app"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("app");
-                        if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(APP_USE_CASES[0].id);
-                          setPrompt(APP_USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Live App Builder
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "text"}
-                      className={
-                        missionMode === "text"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("text");
-                        if (!USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(USE_CASES[0].id);
-                          setPrompt(USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Strategy &amp; Research
-                    </button>
-                  </div>
-
-                  <div className="preset-row">
+                  <div className="preset-row" aria-label="Example challenges">
                     {(missionMode === "app" ? APP_USE_CASES : USE_CASES).map(
                       (uc) => (
                         <button
@@ -1364,65 +2034,127 @@ export function App() {
                     )}
                   </div>
 
-                  <div className="field-group">
-                    <label htmlFor="mission-prompt" className="field-label">
-                      {missionMode === "app"
-                        ? "What interactive web app should two rival builders race to create?"
-                        : "What do you want two AI specialists to compete on?"}
-                    </label>
-                    <textarea
-                      id="mission-prompt"
-                      className="field-textarea"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      required
-                    />
+                  {missionMode === "app" && activeTemplate ? (
+                    <div className="template-info">
+                      <p>{activeTemplate.whatYouSee}</p>
+                      <p className="template-limit">
+                        <strong>Honest limit:</strong> {activeTemplate.honestLimit}
+                      </p>
+                    </div>
+                  ) : null}
+
+                  <div className="form-footer">
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-fight"
+                      disabled={activeJobs.length >= 2}
+                    >
+                      {activeJobs.length >= 2
+                        ? "2 duels running…"
+                        : activeJobs.length === 1
+                          ? "Start a 2nd duel"
+                          : "Start the duel"}
+                    </button>
+                    <span className="metric-label mono">
+                      {executionMode === "direct"
+                        ? "One builder, no duel"
+                        : `Up to ${budgetUsdc} USDC · you keep the change`}
+                      {walletAddress ? "" : " · no wallet needed"}
+                    </span>
+                    {runError ? (
+                      <span className="status-line status-line--error" role="status">
+                        {runError}
+                      </span>
+                    ) : null}
                   </div>
 
-                  <div className="form-split">
-                    <div className="field-group">
-                      <label htmlFor="mission-budget" className="field-label">
-                        Max budget cap (USDC · unused refunded)
-                      </label>
-                      <input
-                        id="mission-budget"
-                        type="number"
-                        min="0.01"
-                        step="any"
-                        className="field-input mono"
-                        value={budgetUsdc}
-                        onChange={(e) => setBudgetUsdc(e.target.value)}
-                        required
-                      />
-                      <span className="metric-label mono">
-                        {executionMode === "direct"
-                          ? "Fair estimate: ~$0.03–$0.05 USDC · Direct run (no mutation). Any excess cap is unspent."
-                          : Number(budgetUsdc) >= 1
-                            ? "Tier 3 · Pro Tournament (est. ~$0.18–$0.25 USDC charged; excess cap refunded)"
-                            : Number(budgetUsdc) >= 0.1
-                              ? "Tier 2 · Deep Reflexion (est. ~$0.10–$0.16 USDC charged; excess cap refunded)"
-                              : "Tier 1 · Quick Sprint (2 specialists + Judge · capped at your max)"}
-                      </span>
-                    </div>
+                  <details className="advanced">
+                    <summary>Advanced settings</summary>
+                    <div className="advanced-body">
+                      <div className="mode-switcher" role="tablist" aria-label="Mission mode">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={missionMode === "app"}
+                          className={
+                            missionMode === "app" ? "mode-tab mode-tab--active" : "mode-tab"
+                          }
+                          onClick={() => {
+                            setMissionMode("app");
+                            if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(APP_USE_CASES[0].id);
+                              setPrompt(APP_USE_CASES[0].prompt);
+                            }
+                          }}
+                        >
+                          Build an app
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={missionMode === "text"}
+                          className={
+                            missionMode === "text" ? "mode-tab mode-tab--active" : "mode-tab"
+                          }
+                          onClick={() => {
+                            setMissionMode("text");
+                            if (!USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(USE_CASES[0].id);
+                              setPrompt(USE_CASES[0].prompt);
+                            }
+                          }}
+                        >
+                          Write a brief
+                        </button>
+                      </div>
 
-                    <div className="field-group">
-                      <label htmlFor="parent-agent-select" className="field-label">
-                        Choose agent ({livingAgentOptions.length} living)
-                      </label>
-                      <select
-                        id="parent-agent-select"
-                        className="field-input mono"
-                        value={selectedParent.id}
-                        onChange={(e) => setSelectedParentId(Number(e.target.value))}
-                      >
-                        {livingAgentOptions.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            #{a.id} {a.name} (Gen {a.generation} · TS{" "}
-                            {(a.tsConservative ?? 0).toFixed(1)})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="preset-row" style={{ marginTop: "4px" }}>
+                      <div className="form-split">
+                        <div className="field-group">
+                          <label htmlFor="mission-budget" className="field-label">
+                            Budget cap (USDC)
+                          </label>
+                          <input
+                            id="mission-budget"
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            className="field-input mono"
+                            value={budgetUsdc}
+                            onChange={(e) => setBudgetUsdc(e.target.value)}
+                            required
+                          />
+                          <span className="metric-label mono">
+                            {executionMode === "direct"
+                              ? "About $0.03–$0.05 for a direct run"
+                              : Number(budgetUsdc) >= 1
+                                ? "Pro tournament · about $0.18–$0.25"
+                                : Number(budgetUsdc) >= 0.1
+                                  ? "Deep reflexion · about $0.10–$0.16"
+                                  : "Quick sprint · capped at your max"}
+                          </span>
+                        </div>
+
+                        <div className="field-group">
+                          <label htmlFor="parent-agent-select" className="field-label">
+                            Starting builder ({livingAgentOptions.length} alive)
+                          </label>
+                          <select
+                            id="parent-agent-select"
+                            className="field-input mono"
+                            value={selectedParent.id}
+                            onChange={(e) => setSelectedParentId(Number(e.target.value))}
+                          >
+                            {livingAgentOptions.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                #{a.id} {a.name} (Gen {a.generation} · TS{" "}
+                                {(a.tsConservative ?? 0).toFixed(1)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="preset-row">
                         <button
                           type="button"
                           className={
@@ -1432,7 +2164,7 @@ export function App() {
                           }
                           onClick={() => setExecutionMode("mutate")}
                         >
-                          Mutate &amp; Compete (2 children)
+                          Duel (2 builders)
                         </button>
                         <button
                           type="button"
@@ -1443,122 +2175,129 @@ export function App() {
                           }
                           onClick={() => setExecutionMode("direct")}
                         >
-                          Direct Run (no mutation)
+                          Solo run
                         </button>
                       </div>
-                    </div>
-                  </div>
 
-                  <SkillGenePool
-                    skills={skills}
-                    onToggleSkill={handleToggleSkill}
-                    onAddSkill={handleAddSkill}
-                    onRemoveSkill={handleRemoveSkill}
-                    onThompsonSelect={handleThompsonSelect}
-                  />
+                      <div className="field-group">
+                        <span className="field-label">Family (clade)</span>
+                        <div className="preset-row">
+                          <button
+                            type="button"
+                            className={
+                              selectedSquad === "auto"
+                                ? "preset-btn preset-btn--active"
+                                : "preset-btn"
+                            }
+                            onClick={() => setSelectedSquad("auto")}
+                          >
+                            Auto
+                          </button>
+                          {emergedClades.map((clade) => (
+                            <button
+                              key={clade}
+                              type="button"
+                              className={
+                                selectedSquad === clade
+                                  ? "preset-btn preset-btn--active"
+                                  : "preset-btn"
+                              }
+                              onClick={() => setSelectedSquad(clade)}
+                            >
+                              {clade.charAt(0).toUpperCase() + clade.slice(1)}
+                            </button>
+                          ))}
+                          <input
+                            type="text"
+                            className="field-input mono"
+                            style={{ maxWidth: "200px", minHeight: "36px", padding: "4px 10px", fontSize: "0.8rem" }}
+                            placeholder="or name a new one…"
+                            value={selectedSquad === "auto" ? "" : selectedSquad}
+                            onChange={(e) =>
+                              setSelectedSquad(
+                                e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
 
-                  <details className="byok-details">
-                    <summary className="byok-summary">
-                      Optional: connect your own OpenAI / OpenRouter API key
-                    </summary>
-                    <div className="byok-body">
-                      <input
-                        type="password"
-                        placeholder="sk-..."
-                        className="field-input mono"
-                        value={byokApiKey}
-                        onChange={(e) => setByokApiKey(e.target.value)}
+                      <SkillGenePool
+                        skills={skills}
+                        onToggleSkill={handleToggleSkill}
+                        onAddSkill={handleAddSkill}
+                        onRemoveSkill={handleRemoveSkill}
+                        onThompsonSelect={handleThompsonSelect}
                       />
-                      <input
-                        type="text"
-                        placeholder="gpt-4o-mini"
-                        className="field-input mono"
-                        value={byokModel}
-                        onChange={(e) => setByokModel(e.target.value)}
-                      />
+
+                      <details className="byok-details">
+                        <summary className="byok-summary">
+                          Use your own OpenAI / OpenRouter key
+                        </summary>
+                        <div className="byok-body">
+                          <input
+                            type="password"
+                            placeholder="sk-..."
+                            className="field-input mono"
+                            value={byokApiKey}
+                            onChange={(e) => setByokApiKey(e.target.value)}
+                          />
+                          <select
+                            className="field-input mono"
+                            value={byokBaseUrl}
+                            onChange={(e) => setByokBaseUrl(e.target.value)}
+                          >
+                            <option value="https://api.openai.com/v1">OpenAI</option>
+                            <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+                            <option value="https://api.together.xyz/v1">Together</option>
+                            <option value="https://api.groq.com/openai/v1">Groq</option>
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="gpt-4o-mini"
+                            className="field-input mono"
+                            value={byokModel}
+                            onChange={(e) => setByokModel(e.target.value)}
+                          />
+                          <p className="muted">Your key stays in this tab and is sent only with each run. It is never saved or published.</p>
+                        </div>
+                      </details>
                     </div>
                   </details>
-
-                  <div className="form-footer">
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={activeJobs.length >= 2}
-                    >
-                      {activeJobs.length >= 2
-                        ? "2 missions running…"
-                        : activeJobs.length === 1
-                          ? "Run 2nd mission in parallel"
-                          : executionMode === "direct"
-                            ? `Run ${selectedParent.name} directly`
-                            : walletAddress
-                              ? "Fund cap & spawn specialists"
-                              : "Spawn specialists now"}
-                    </button>
-                    {activeJobs.length > 0 ? (
-                      <span className="metric-label mono" role="status">
-                        Running {activeJobs.length} job{activeJobs.length > 1 ? "s" : ""} in background · saved locally via IndexedDB
-                      </span>
-                    ) : null}
-                    {runError ? (
-                      <span
-                        className="status-line status-line--error"
-                        role="status"
-                      >
-                        {runError}
-                      </span>
-                    ) : null}
-                  </div>
                 </form>
 
-                <aside className="pipeline-panel">
-                  <div className="parent-meta-row">
-                    <span className="parent-name">Live evolution pipeline</span>
-                    <span className="parent-gen mono">
-                      {running
-                        ? "Running"
-                        : activeStep === 5
-                          ? "Complete"
-                          : "Ready"}
-                    </span>
-                  </div>
-
-                  <ol className="pipeline-list">
-                    {PIPELINE_STEPS.map((label, idx) => {
-                      const stateClass =
-                        activeStep > idx
-                          ? "pipeline-step pipeline-step--done"
-                          : activeStep === idx
-                            ? "pipeline-step pipeline-step--active"
-                            : "pipeline-step";
-                      return (
-                        <li key={label} className={stateClass}>
-                          <span className="pipeline-badge mono">
-                            {activeStep > idx ? (
-                              <span className="pipeline-tick" aria-label="done" />
-                            ) : (
-                              `0${idx + 1}`
-                            )}
-                          </span>
-                          <span>{label}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
-
-                  <div className="royalty-note">
-                    <strong>Active parent:</strong> {selectedParent.name} (
-                    {selectedParent.role}).{" "}
-                    <button
-                      type="button"
-                      className="blob-button mono"
-                      onClick={() =>
-                        void handleInspectBlob(selectedParent.dnaBlob)
-                      }
-                    >
-                      Inspect Walrus DNA
-                    </button>
-                  </div>
+                <aside className={running ? "pipeline-panel pipeline-panel--live" : "pipeline-panel"}>
+                  {(() => {
+                    const showResult = !running && latestMission;
+                    const evA = showResult ? latestMission.evaluations[0] : undefined;
+                    const evB = showResult ? latestMission.evaluations[1] : undefined;
+                    const winnerSide = showResult
+                      ? latestMission.winningAgentId === evA?.agentId
+                        ? "a"
+                        : latestMission.winningAgentId === evB?.agentId
+                          ? "b"
+                          : null
+                      : null;
+                    return (
+                      <DuelStage
+                        nameA={evA?.agentName ?? "Builder A"}
+                        nameB={evB?.agentName ?? "Builder B"}
+                        subA={evA?.role}
+                        subB={evB?.role}
+                        activeStep={running ? activeStep : showResult ? 5 : -1}
+                        scoreA={evA?.score}
+                        scoreB={evB?.score}
+                        winner={winnerSide}
+                        idleNote="Describe an app and press start"
+                      />
+                    );
+                  })()}
+                  {running ? (
+                    <p className="royalty-note mono" role="status">
+                      {activeJobs.length} duel{activeJobs.length > 1 ? "s" : ""} running
+                      · you can leave this page, results are saved
+                    </p>
+                  ) : null}
                 </aside>
               </div>
 
@@ -1836,15 +2575,65 @@ export function App() {
           </section>
         ) : null}
 
+        {route === "/bounties" ? (
+          bountyId ? (
+            <BountyDetail
+              bounty={bounties.find((b) => b.id === bountyId) ?? null}
+              busy={running}
+              error={bountyError}
+              onRun={(id) => void runBounty(id)}
+              walletAddress={walletAddress}
+              payBusy={payBusy}
+              payError={payError}
+              onPay={(id) => void payBounty(id)}
+              onBack={() => openBounty(null)}
+              onDownload={handleDownloadHtml}
+              onRemix={(b) => {
+                setBountyError("");
+                openBounty(null);
+                void postBounty({
+                  title: `${b.title} (follow-up)`,
+                  brief: `${b.brief}\n\nImprove on the previous winner: make it clearer and fix anything that felt rough.`,
+                  prizeUsdc: b.prizeUsdc,
+                });
+              }}
+            />
+          ) : (
+            <BountyBoard
+              bounties={bounties}
+              shared={boardShared}
+              walletConnected={Boolean(walletAddress)}
+              postBusy={postBusy}
+              postError={postError}
+              onOpen={(id) => openBounty(id)}
+              onPost={postBounty}
+            />
+          )
+        ) : null}
+
+        {route === "/apps" ? (
+          <MyApps
+            apps={libraryApps}
+            onDownload={handleDownloadHtml}
+            onMake={() => navigate("/studio")}
+            onRemake={(p, html) => {
+              setMissionMode("app");
+              setPrompt(`${p}\n\nChanges I want this time: `);
+              void html;
+              navigate("/studio");
+            }}
+          />
+        ) : null}
+
         {route === "/lineage" ? (
           <section className="lineage-section">
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">Agent lineage tree</h1>
+                  <h1 className="section-heading">Champions &amp; family tree</h1>
                   <p className="section-note">
-                    Surviving winners reproduce into higher generations and earn
-                    perpetual USDC royalties when hired again.
+                    Winners breed the next generation. Each family line earns royalties
+                    when its builders get hired again.
                   </p>
                 </div>
                 <div className="preset-row">
@@ -2019,10 +2808,9 @@ export function App() {
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">On-chain & Walrus proof</h1>
+                  <h1 className="section-heading">Proof</h1>
                   <p className="section-note">
-                    Every mission settles in native USDC on Arc Testnet and
-                    archives its DNA and deliverables on Walrus via Morse.
+                    Every duel settles on-chain and is archived on Walrus, so anyone can check the result.
                   </p>
                 </div>
                 <div className="result-actions">
@@ -2063,14 +2851,14 @@ export function App() {
               {missions.length === 0 ? (
                 <div className="empty-ledger">
                   <p className="section-note">
-                    No missions settled in this session yet.
+                    No duels yet.
                   </p>
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={() => navigate("/studio")}
                   >
-                    Run your first mission
+                    Start your first duel
                   </button>
                 </div>
               ) : (
@@ -2083,7 +2871,7 @@ export function App() {
                       <article key={mission.id} className="mission-entry">
                         <div className="mission-head">
                           <h2 className="mission-prompt">
-                            Mission #{mission.id} · Winner:{" "}
+                            Duel #{mission.id} · Winner:{" "}
                             {winnerEval?.agentName ?? `Agent #${mission.winningAgentId}`}
                           </h2>
                           <span className="mission-budget mono">
@@ -2139,13 +2927,42 @@ export function App() {
 
       <footer className="site-footer">
         <div className="container footer-inner">
-          <span className="wordmark">Mitosis</span>
+          <span className="wordmark">Mitosis<i>.</i></span>
           <span className="mono">
             Arc Testnet ({truncateAddress(escrowAddress)}) · Walrus Testnet via
             Morse
           </span>
         </div>
       </footer>
+
+      {duelView !== "closed" ? (
+        <DuelOverlay
+          view={duelView}
+          running={running}
+          activeStep={activeStep}
+          startedAt={duelStartedAt}
+          prompt={duelPrompt}
+          error={runError}
+          kind={duelKind}
+          mission={missions.find((m) => m.id === duelMissionId) ?? null}
+          points={points}
+          pick={duelPick}
+          outcome={duelOutcome}
+          live={live}
+          onPick={(side) => {
+            setDuelPick(side);
+            duelPickRef.current = side;
+          }}
+          onMinimize={() => setDuelView("min")}
+          onOpen={() => setDuelView("full")}
+          onClose={() => setDuelView("closed")}
+          onViewResult={() => {
+            setDuelView("closed");
+            if (duelMissionId !== null) setActiveMissionId(duelMissionId);
+            navigate("/studio");
+          }}
+        />
+      ) : null}
 
       {inspectedBlob ? (
         <div

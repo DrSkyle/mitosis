@@ -7,6 +7,7 @@ import {
   http,
   isAddress,
   parseEther,
+  parseEventLogs,
   zeroAddress,
   type Address,
   type Hash,
@@ -59,6 +60,55 @@ export const MITOSIS_ESCROW_ABI = [
       { name: "missionBlobId", type: "string" },
     ],
     outputs: [{ name: "missionId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "spawnChildAgent",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "missionId", type: "uint256" },
+      { name: "parentAgentId", type: "uint256" },
+      { name: "creator", type: "address" },
+      { name: "role", type: "string" },
+      { name: "dnaBlobId", type: "string" },
+    ],
+    outputs: [{ name: "childId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "settleMission",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "missionId", type: "uint256" },
+      { name: "winningAgentId", type: "uint256" },
+      { name: "prunedAgentIds", type: "uint256[]" },
+      { name: "deliverableBlobId", type: "string" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "event",
+    name: "MissionCreated",
+    inputs: [
+      { name: "missionId", type: "uint256", indexed: true },
+      { name: "sponsor", type: "address", indexed: true },
+      { name: "parentAgentId", type: "uint256", indexed: true },
+      { name: "budget", type: "uint256", indexed: false },
+      { name: "missionBlobId", type: "string", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "ChildSpawned",
+    inputs: [
+      { name: "agentId", type: "uint256", indexed: true },
+      { name: "missionId", type: "uint256", indexed: true },
+      { name: "parentId", type: "uint256", indexed: true },
+      { name: "generation", type: "uint256", indexed: false },
+      { name: "creator", type: "address", indexed: false },
+      { name: "role", type: "string", indexed: false },
+      { name: "dnaBlobId", type: "string", indexed: false },
+    ],
   },
   {
     type: "function",
@@ -186,4 +236,52 @@ export function truncateAddress(address: string): string {
 export function truncateBlobId(blobId: string): string {
   if (blobId.length <= 18) return blobId;
   return `${blobId.slice(0, 10)}…${blobId.slice(-6)}`;
+}
+
+/** Lock a bounty prize in the Arc testnet escrow. Returns the on-chain mission id. */
+export async function escrowBountyPrize(
+  account: Address,
+  prizeUsdc: number,
+  ref: string
+): Promise<{ missionId: number; txHash: Hash }> {
+  const txHash = await fundMissionOnArc(account, 1, prizeUsdc, ref);
+  const receipt = await arcPublicClient.getTransactionReceipt({ hash: txHash });
+  const logs = parseEventLogs({ abi: MITOSIS_ESCROW_ABI, logs: receipt.logs, eventName: "MissionCreated" });
+  const id = logs[0]?.args.missionId;
+  if (id === undefined) throw new Error("Escrow transaction confirmed but no mission id was found in its logs.");
+  return { missionId: Number(id), txHash };
+}
+
+/** Register the winning builder on-chain and settle the escrowed prize to its owner. Poster's wallet signs both. */
+export async function payBountyWinner(
+  account: Address,
+  missionId: number,
+  winnerOwner: Address,
+  role: string,
+  dnaRef: string,
+  deliverableRef: string
+): Promise<Hash> {
+  const provider = getProvider();
+  await switchOrAddArcTestnet();
+  const walletClient = createWalletClient({ account, chain: arcTestnet, transport: custom(provider) });
+
+  const spawnHash = await walletClient.writeContract({
+    address: escrowAddress,
+    abi: MITOSIS_ESCROW_ABI,
+    functionName: "spawnChildAgent",
+    args: [BigInt(missionId), 1n, winnerOwner, role.slice(0, 60), dnaRef],
+  });
+  const spawnReceipt = await arcPublicClient.waitForTransactionReceipt({ hash: spawnHash });
+  const spawned = parseEventLogs({ abi: MITOSIS_ESCROW_ABI, logs: spawnReceipt.logs, eventName: "ChildSpawned" });
+  const childId = spawned[0]?.args.agentId;
+  if (childId === undefined) throw new Error("Builder registered but its on-chain id was not found.");
+
+  const settleHash = await walletClient.writeContract({
+    address: escrowAddress,
+    abi: MITOSIS_ESCROW_ABI,
+    functionName: "settleMission",
+    args: [BigInt(missionId), childId, [], deliverableRef],
+  });
+  await arcPublicClient.waitForTransactionReceipt({ hash: settleHash });
+  return settleHash;
 }

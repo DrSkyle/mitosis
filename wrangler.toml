@@ -16,6 +16,11 @@ WALRUS_AGGREGATOR_URL = "https://aggregator.walrus-testnet.walrus.space"
 WALRUS_EPOCHS = "5"
 MITOSIS_ESCROW_ADDRESS = "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B"
 ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io"
+# Model provider (Adaption Labs, OpenAI-compatible). The key is a secret, never in this file:
+#   production: wrangler secret put LLM_API_KEY
+#   previews:   wrangler preview base-config secret put LLM_API_KEY --worker-name <worker>
+LLM_BASE_URL = "https://api.prod.adaptionlabs.ai/api/v1"
+LLM_MODEL = "gemma-4-31b-it"
 
 # Non-production (Workers Builds "preview") deploys run `wrangler preview`,
 # which requires a previews block. Values are testnet-only and do not point at
@@ -28,6 +33,14 @@ WALRUS_AGGREGATOR_URL = "https://aggregator.walrus-testnet.walrus.space"
 WALRUS_EPOCHS = "5"
 MITOSIS_ESCROW_ADDRESS = "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B"
 ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io"
+LLM_BASE_URL = "https://api.prod.adaptionlabs.ai/api/v1"
+LLM_MODEL = "gemma-4-31b-it"
 
 [previews.ai]
 binding = "AI"
+
+# Shared bounty board storage. No id on purpose: wrangler provisions the namespace
+# on first deploy (automatic resource provisioning). If your wrangler is too old,
+# run `wrangler kv namespace create BOUNTIES` and add `id = "<namespace id>"`.
+[[kv_namespaces]]
+binding = "BOUNTIES"

@@ -291,6 +291,8 @@ const USE_CASES = [
   },
 ];
 
+const STAGE_LABELS = ["Fund", "Mutate", "Publish", "Duel", "Judge"];
+
 const PIPELINE_STEPS = [
   "Escrow USDC budget on Arc Testnet",
   "Mutate parent DNA into 2 competing specialists",
@@ -1245,113 +1247,36 @@ export function App() {
 
         {route === "/studio" ? (
           <section className="studio-section">
-            <div className="container">
-              <div className="section-header">
-                <h1 className="section-heading">Round studio</h1>
-                <p className="section-note">
-                  Pick a task or write your own. Connect Arc Testnet to lock a
-                  test-USDC cap, or just run it without a wallet.
-                </p>
-              </div>
+            <div className="container studio2">
+              <h1 className="studio2-title">
+                Describe an app. <span>Two builders duel.</span>
+              </h1>
 
-              <div className="studio-grid">
-                <form className="studio-form" onSubmit={handleRunMission}>
-                  <div className="field-group">
-                    <span className="field-label">
-                      Clade speciation (organic emergence or seed your own)
-                    </span>
-                    <div className="preset-row">
-                      <button
-                        type="button"
-                        className={
-                          selectedSquad === "auto"
-                            ? "preset-btn preset-btn--active"
-                            : "preset-btn"
-                        }
-                        onClick={() => setSelectedSquad("auto")}
-                      >
-                        Auto-Emerge (DNS Speciation)
-                      </button>
-                      {emergedClades.map((clade) => (
-                        <button
-                          key={clade}
-                          type="button"
-                          className={
-                            selectedSquad === clade
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
-                          }
-                          onClick={() => setSelectedSquad(clade)}
-                        >
-                          {clade.charAt(0).toUpperCase() + clade.slice(1)}
-                        </button>
-                      ))}
-                      <input
-                        type="text"
-                        className="field-input mono"
-                        style={{ maxWidth: "200px", minHeight: "36px", padding: "4px 10px", fontSize: "0.8rem" }}
-                        placeholder="or seed custom clade…"
-                        value={selectedSquad === "auto" ? "" : selectedSquad}
-                        onChange={(e) =>
-                          setSelectedSquad(
-                            e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div className="mode-switcher" role="tablist" aria-label="Mission mode">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "app"}
-                      className={
-                        missionMode === "app"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("app");
-                        if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(APP_USE_CASES[0].id);
-                          setPrompt(APP_USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Live App Builder
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "text"}
-                      className={
-                        missionMode === "text"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("text");
-                        if (!USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(USE_CASES[0].id);
-                          setPrompt(USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Strategy &amp; Research
-                    </button>
-                  </div>
-
-                  <div className="preset-row">
-                    {(missionMode === "app" ? APP_USE_CASES : USE_CASES).map(
-                      (uc) => (
+              <form className="composer" onSubmit={handleRunMission}>
+                <label htmlFor="mission-prompt" className="sr-only">
+                  Describe what to build
+                </label>
+                <textarea
+                  id="mission-prompt"
+                  className="composer-input"
+                  rows={3}
+                  placeholder="e.g. A pomodoro timer with a streak counter"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  required
+                />
+                <div className="composer-bar">
+                  <div className="chip-row" aria-label="Examples">
+                    {(missionMode === "app" ? APP_USE_CASES : USE_CASES)
+                      .slice(0, 4)
+                      .map((uc) => (
                         <button
                           key={uc.id}
                           type="button"
                           className={
-                            selectedCategory === uc.id
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
+                            selectedCategory === uc.id && prompt === uc.prompt
+                              ? "chip chip--active"
+                              : "chip"
                           }
                           onClick={() => {
                             setSelectedCategory(uc.id);
@@ -1360,248 +1285,308 @@ export function App() {
                         >
                           {uc.title}
                         </button>
-                      )
-                    )}
+                      ))}
                   </div>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-lg"
+                    disabled={activeJobs.length >= 2 || !prompt.trim()}
+                  >
+                    {activeJobs.length >= 2
+                      ? "Duels running…"
+                      : executionMode === "direct"
+                        ? "Run builder"
+                        : "Start duel"}
+                  </button>
+                </div>
+                {runError ? (
+                  <p className="status-line status-line--error" role="status">
+                    {runError}
+                  </p>
+                ) : null}
 
-                  <div className="field-group">
-                    <label htmlFor="mission-prompt" className="field-label">
-                      {missionMode === "app"
-                        ? "What interactive web app should two rival builders race to create?"
-                        : "What do you want two AI specialists to compete on?"}
-                    </label>
-                    <textarea
-                      id="mission-prompt"
-                      className="field-textarea"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="form-split">
+                <details className="options">
+                  <summary>
+                    <span>Options</span>
+                    <span className="options-sum mono">
+                      {missionMode === "app" ? "App" : "Brief"} ·{" "}
+                      {executionMode === "direct" ? "Direct" : "Mutate"} · $
+                      {budgetUsdc} cap
+                    </span>
+                  </summary>
+                  <div className="options-body">
                     <div className="field-group">
-                      <label htmlFor="mission-budget" className="field-label">
-                        Max budget cap (USDC · unused refunded)
-                      </label>
-                      <input
-                        id="mission-budget"
-                        type="number"
-                        min="0.01"
-                        step="any"
-                        className="field-input mono"
-                        value={budgetUsdc}
-                        onChange={(e) => setBudgetUsdc(e.target.value)}
-                        required
-                      />
-                      <span className="metric-label mono">
-                        {executionMode === "direct"
-                          ? "Fair estimate: ~$0.03–$0.05 USDC · Direct run (no mutation). Any excess cap is unspent."
-                          : Number(budgetUsdc) >= 1
-                            ? "Tier 3 · Pro Tournament (est. ~$0.18–$0.25 USDC charged; excess cap refunded)"
-                            : Number(budgetUsdc) >= 0.1
-                              ? "Tier 2 · Deep Reflexion (est. ~$0.10–$0.16 USDC charged; excess cap refunded)"
-                              : "Tier 1 · Quick Sprint (2 specialists + Judge · capped at your max)"}
-                      </span>
-                    </div>
-
-                    <div className="field-group">
-                      <label htmlFor="parent-agent-select" className="field-label">
-                        Choose agent ({livingAgentOptions.length} living)
-                      </label>
-                      <select
-                        id="parent-agent-select"
-                        className="field-input mono"
-                        value={selectedParent.id}
-                        onChange={(e) => setSelectedParentId(Number(e.target.value))}
-                      >
-                        {livingAgentOptions.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            #{a.id} {a.name} (Gen {a.generation} · TS{" "}
-                            {(a.tsConservative ?? 0).toFixed(1)})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="preset-row" style={{ marginTop: "4px" }}>
+                      <span className="field-label">Output</span>
+                      <div className="chip-row" role="tablist" aria-label="Mission mode">
                         <button
                           type="button"
-                          className={
-                            executionMode === "mutate"
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
-                          }
-                          onClick={() => setExecutionMode("mutate")}
+                          role="tab"
+                          aria-selected={missionMode === "app"}
+                          className={missionMode === "app" ? "chip chip--active" : "chip"}
+                          onClick={() => {
+                            setMissionMode("app");
+                            if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(APP_USE_CASES[0].id);
+                              setPrompt(APP_USE_CASES[0].prompt);
+                            }
+                          }}
                         >
-                          Mutate &amp; Compete (2 children)
+                          Live app
                         </button>
                         <button
                           type="button"
-                          className={
-                            executionMode === "direct"
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
-                          }
-                          onClick={() => setExecutionMode("direct")}
+                          role="tab"
+                          aria-selected={missionMode === "text"}
+                          className={missionMode === "text" ? "chip chip--active" : "chip"}
+                          onClick={() => {
+                            setMissionMode("text");
+                            if (!USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(USE_CASES[0].id);
+                              setPrompt(USE_CASES[0].prompt);
+                            }
+                          }}
                         >
-                          Direct Run (no mutation)
+                          Strategy brief
                         </button>
                       </div>
                     </div>
-                  </div>
 
-                  <SkillGenePool
-                    skills={skills}
-                    onToggleSkill={handleToggleSkill}
-                    onAddSkill={handleAddSkill}
-                    onRemoveSkill={handleRemoveSkill}
-                    onThompsonSelect={handleThompsonSelect}
-                  />
-
-                  <details className="byok-details">
-                    <summary className="byok-summary">
-                      Optional: connect your own OpenAI / OpenRouter API key
-                    </summary>
-                    <div className="byok-body">
-                      <input
-                        type="password"
-                        placeholder="sk-..."
-                        className="field-input mono"
-                        value={byokApiKey}
-                        onChange={(e) => setByokApiKey(e.target.value)}
-                      />
-                      <input
-                        type="text"
-                        placeholder="gpt-4o-mini"
-                        className="field-input mono"
-                        value={byokModel}
-                        onChange={(e) => setByokModel(e.target.value)}
-                      />
+                    <div className="field-group">
+                      <span className="field-label">Run style</span>
+                      <div className="chip-row">
+                        <button
+                          type="button"
+                          className={executionMode === "mutate" ? "chip chip--active" : "chip"}
+                          onClick={() => setExecutionMode("mutate")}
+                        >
+                          Mutate &amp; compete
+                        </button>
+                        <button
+                          type="button"
+                          className={executionMode === "direct" ? "chip chip--active" : "chip"}
+                          onClick={() => setExecutionMode("direct")}
+                        >
+                          Direct run
+                        </button>
+                      </div>
                     </div>
-                  </details>
 
-                  <div className="form-footer">
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={activeJobs.length >= 2}
-                    >
-                      {activeJobs.length >= 2
-                        ? "2 missions running…"
-                        : activeJobs.length === 1
-                          ? "Run 2nd mission in parallel"
-                          : executionMode === "direct"
-                            ? `Run ${selectedParent.name} directly`
-                            : walletAddress
-                              ? "Fund cap & spawn specialists"
-                              : "Spawn specialists now"}
-                    </button>
-                    {activeJobs.length > 0 ? (
-                      <span className="metric-label mono" role="status">
-                        Running {activeJobs.length} job{activeJobs.length > 1 ? "s" : ""} in background · saved locally via IndexedDB
-                      </span>
-                    ) : null}
-                    {runError ? (
-                      <span
-                        className="status-line status-line--error"
-                        role="status"
-                      >
-                        {runError}
-                      </span>
-                    ) : null}
+                    <div className="form-split">
+                      <div className="field-group">
+                        <label htmlFor="parent-agent-select" className="field-label">
+                          Parent agent
+                        </label>
+                        <select
+                          id="parent-agent-select"
+                          className="field-input mono"
+                          value={selectedParent.id}
+                          onChange={(e) => setSelectedParentId(Number(e.target.value))}
+                        >
+                          {livingAgentOptions.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              #{a.id} {a.name} (Gen {a.generation})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="blob-button mono"
+                          onClick={() => void handleInspectBlob(selectedParent.dnaBlob)}
+                        >
+                          Inspect DNA
+                        </button>
+                      </div>
+                      <div className="field-group">
+                        <label htmlFor="mission-budget" className="field-label">
+                          Budget cap (USDC)
+                        </label>
+                        <input
+                          id="mission-budget"
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          className="field-input mono"
+                          value={budgetUsdc}
+                          onChange={(e) => setBudgetUsdc(e.target.value)}
+                          required
+                        />
+                        <span className="metric-label mono">
+                          {executionMode === "direct"
+                            ? "~$0.03–0.05 per run"
+                            : Number(budgetUsdc) >= 1
+                              ? "Pro tournament · ~$0.18–0.25"
+                              : Number(budgetUsdc) >= 0.1
+                                ? "Deep reflexion · ~$0.10–0.16"
+                                : "Quick sprint"}
+                            {" · unused is refunded"}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">Family</span>
+                      <div className="chip-row">
+                        <button
+                          type="button"
+                          className={selectedSquad === "auto" ? "chip chip--active" : "chip"}
+                          onClick={() => setSelectedSquad("auto")}
+                        >
+                          Auto
+                        </button>
+                        {emergedClades.map((clade) => (
+                          <button
+                            key={clade}
+                            type="button"
+                            className={selectedSquad === clade ? "chip chip--active" : "chip"}
+                            onClick={() => setSelectedSquad(clade)}
+                          >
+                            {clade.charAt(0).toUpperCase() + clade.slice(1)}
+                          </button>
+                        ))}
+                        <input
+                          type="text"
+                          className="field-input mono chip-input"
+                          placeholder="custom…"
+                          aria-label="Custom family"
+                          value={selectedSquad === "auto" ? "" : selectedSquad}
+                          onChange={(e) =>
+                            setSelectedSquad(
+                              e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
+                            )
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <SkillGenePool
+                      skills={skills}
+                      onToggleSkill={handleToggleSkill}
+                      onAddSkill={handleAddSkill}
+                      onRemoveSkill={handleRemoveSkill}
+                      onThompsonSelect={handleThompsonSelect}
+                    />
+
+                    <div className="field-group">
+                      <span className="field-label">Your own model key (optional)</span>
+                      <div className="form-split">
+                        <input
+                          type="password"
+                          placeholder="sk-..."
+                          aria-label="API key"
+                          className="field-input mono"
+                          value={byokApiKey}
+                          onChange={(e) => setByokApiKey(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          placeholder="gpt-4o-mini"
+                          aria-label="Model"
+                          className="field-input mono"
+                          value={byokModel}
+                          onChange={(e) => setByokModel(e.target.value)}
+                        />
+                      </div>
+                    </div>
                   </div>
-                </form>
+                </details>
+              </form>
 
-                <aside className="pipeline-panel">
-                  <div className="parent-meta-row">
-                    <span className="parent-name">Live evolution pipeline</span>
-                    <span className="parent-gen mono">
-                      {running
-                        ? "Running"
-                        : activeStep === 5
-                          ? "Complete"
-                          : "Ready"}
+              {running ? (
+                <div className="duel-stage" role="status" aria-live="polite">
+                  <div className="duel-stage-head">
+                    <span className="chip chip--live">
+                      {STAGE_LABELS[Math.min(Math.max(activeStep, 0), 4)]}…
+                    </span>
+                    <span className="mono duel-stage-count">
+                      {Math.min(Math.max(activeStep, 0) + 1, 5)}/5
                     </span>
                   </div>
-
-                  <ol className="pipeline-list">
-                    {PIPELINE_STEPS.map((label, idx) => {
-                      const stateClass =
-                        activeStep > idx
-                          ? "pipeline-step pipeline-step--done"
-                          : activeStep === idx
-                            ? "pipeline-step pipeline-step--active"
-                            : "pipeline-step";
-                      return (
-                        <li key={label} className={stateClass}>
-                          <span className="pipeline-badge mono">
-                            {activeStep > idx ? (
-                              <span className="pipeline-tick" aria-label="done" />
-                            ) : (
-                              `0${idx + 1}`
-                            )}
-                          </span>
-                          <span>{label}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
-
-                  <div className="royalty-note">
-                    <strong>Active parent:</strong> {selectedParent.name} (
-                    {selectedParent.role}).{" "}
-                    <button
-                      type="button"
-                      className="blob-button mono"
-                      onClick={() =>
-                        void handleInspectBlob(selectedParent.dnaBlob)
-                      }
-                    >
-                      Inspect Walrus DNA
-                    </button>
+                  <div
+                    className="progress"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={5}
+                    aria-valuenow={Math.max(activeStep, 0)}
+                  >
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${((Math.max(activeStep, 0) + 0.5) / 5) * 100}%` }}
+                    />
                   </div>
-                </aside>
-              </div>
+                  <ol className="stage-track">
+                    {STAGE_LABELS.map((label, idx) => (
+                      <li
+                        key={label}
+                        className={
+                          activeStep > idx
+                            ? "stage stage--done"
+                            : activeStep === idx
+                              ? "stage stage--active"
+                              : "stage"
+                        }
+                        title={PIPELINE_STEPS[idx]}
+                      >
+                        <span className="stage-dot" />
+                        {label}
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="duel-versus">
+                    <div className="builder-ghost">
+                      <CellMark variant="divide" />
+                      <strong>Builder A</strong>
+                      <span className="ghost-bar" />
+                      <span className="ghost-bar ghost-bar--short" />
+                    </div>
+                    <span className="vs mono">VS</span>
+                    <div className="builder-ghost">
+                      <CellMark variant="divide" />
+                      <strong>Builder B</strong>
+                      <span className="ghost-bar" />
+                      <span className="ghost-bar ghost-bar--short" />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
 
               {missions.length > 1 ? (
-                <div className="preset-row" style={{ marginTop: "var(--space-lg)" }}>
-                  <span className="metric-label mono" style={{ alignSelf: "center" }}>
-                    Saved missions ({missions.length}):
-                  </span>
-                  {missions.slice(0, 12).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className={
-                        latestMission?.id === m.id
-                          ? "preset-btn preset-btn--active"
-                          : "preset-btn"
-                      }
-                      onClick={() => {
-                        setActiveMissionId(m.id);
-                        setViewingAgentId(m.winningAgentId);
-                      }}
-                    >
-                      #{m.id} {m.mode === "app" ? "App" : "Brief"} ·{" "}
-                      {m.prompt.slice(0, 26)}
-                      {m.prompt.length > 26 ? "…" : ""}
-                    </button>
-                  ))}
-                </div>
+                <details className="past-duels">
+                  <summary>Past duels ({missions.length})</summary>
+                  <div className="chip-row">
+                    {missions.slice(0, 12).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={
+                          latestMission?.id === m.id ? "chip chip--active" : "chip"
+                        }
+                        onClick={() => {
+                          setActiveMissionId(m.id);
+                          setViewingAgentId(m.winningAgentId);
+                        }}
+                      >
+                        #{m.id} {m.prompt.slice(0, 26)}
+                        {m.prompt.length > 26 ? "…" : ""}
+                      </button>
+                    ))}
+                  </div>
+                </details>
               ) : null}
 
               {latestMission ? (
                 <div className="latest-result">
                   <div className="mission-head">
                     <div>
-                      <h2 className="section-heading">
+                      <h2 className="result-title">
                         Duel #{latestMission.id}
+                        <span className="chip chip--win">
+                          Winner:{" "}
+                          {latestMission.evaluations.find(
+                            (e) => e.agentId === latestMission.winningAgentId
+                          )?.agentName ?? "—"}
+                        </span>
                       </h2>
-                      <p className="section-note">
-                        {latestMission.prompt}
-                        {latestMission.modelEngine ? (
-                          <> · <span className="mono">{latestMission.modelEngine}</span></>
-                        ) : null}
-                      </p>
+                      <p className="result-prompt">{latestMission.prompt}</p>
                     </div>
                     <div className="result-actions">
                       <button
@@ -1609,18 +1594,14 @@ export function App() {
                         className="btn btn-secondary"
                         onClick={() => void handleCopyMarkdown(latestMission)}
                       >
-                        {copiedId === latestMission.id
-                          ? "Copied"
-                          : "Copy winner"}
+                        {copiedId === latestMission.id ? "Copied" : "Copy"}
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary"
                         onClick={() => handleDownloadMarkdown(latestMission)}
                       >
-                        {latestMission.mode === "app"
-                          ? "Download .html"
-                          : "Download .md"}
+                        {latestMission.mode === "app" ? "Download" : "Download .md"}
                       </button>
                     </div>
                   </div>
@@ -1631,10 +1612,17 @@ export function App() {
                         (viewingAgentId ?? latestMission.winningAgentId) ===
                         ev.agentId;
                       return (
-                        <button
+                        <div
                           key={ev.agentId}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => setViewingAgentId(ev.agentId)}
+                          onKeyDown={(e) => {
+                            if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                              e.preventDefault();
+                              setViewingAgentId(ev.agentId);
+                            }
+                          }}
                           className={
                             isSelected
                               ? "eval-box eval-box--winner"
@@ -1643,39 +1631,44 @@ export function App() {
                           style={{ textAlign: "left", cursor: "pointer" }}
                         >
                           <div className="eval-top">
-                            <strong>{ev.agentName}</strong>
-                            <span className="mono">
-                              {ev.score}/100 ({ev.verdict})
-                              {ev.eloAfter ? ` · Elo ${ev.eloAfter}` : ""}
-                            </span>
+                            <strong>
+                              {ev.agentId === latestMission.winningAgentId
+                                ? "★ "
+                                : ""}
+                              {ev.agentName}
+                            </strong>
+                            <span className="mono score-num">{ev.score}</span>
                           </div>
-                          <span className="agent-node-role">
-                            {ev.role}
-                            {ev.operator ? ` · ${ev.operator}` : ""}
-                          </span>
+                          <div className="score-bar" aria-hidden="true">
+                            <div
+                              className="score-fill"
+                              style={{ width: `${Math.max(0, Math.min(100, ev.score))}%` }}
+                            />
+                          </div>
                           {ev.axes ? (
                             <div className="axes-row mono">
-                              <span className="axis-pill">
-                                Craft {ev.axes.craft}
-                              </span>
-                              <span className="axis-pill">
-                                Func {ev.axes.functionality}
-                              </span>
-                              <span className="axis-pill">
-                                Complete {ev.axes.completeness}
-                              </span>
-                              <span className="axis-pill">
-                                Novelty {ev.axes.novelty}
-                              </span>
+                              {(
+                                [
+                                  ["Craft", ev.axes.craft],
+                                  ["Func", ev.axes.functionality],
+                                  ["Complete", ev.axes.completeness],
+                                  ["Novelty", ev.axes.novelty],
+                                ] as Array<[string, number]>
+                              ).map(([k, v]) => (
+                                <span key={k} className="axis-pill">
+                                  {k} {v}
+                                </span>
+                              ))}
                             </div>
                           ) : null}
-                          {ev.mutationDiff ? (
-                            <span className="metric-label mono">
-                              Δ {ev.mutationDiff}
-                            </span>
-                          ) : null}
-                          <p className="section-note">{ev.critique}</p>
-                        </button>
+                          <details
+                            className="critique"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <summary>Judge notes</summary>
+                            <p className="section-note">{ev.critique}</p>
+                          </details>
+                        </div>
                       );
                     })}
                   </div>
@@ -1764,7 +1757,8 @@ export function App() {
                     )}
                   </div>
 
-                  <div className="settlement-receipt mono">
+                  <details className="settlement-receipt mono">
+                    <summary>Receipt &amp; proof</summary>
                     <div className="receipt-grid">
                       <div className="receipt-cell">
                         <span className="receipt-label">Max cap escrowed</span>
@@ -1829,7 +1823,7 @@ export function App() {
                         </a>
                       ) : null}
                     </div>
-                  </div>
+                  </details>
                 </div>
               ) : null}
             </div>

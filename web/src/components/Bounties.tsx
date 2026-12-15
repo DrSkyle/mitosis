@@ -65,8 +65,7 @@ export function BountyBoard({
         <div>
           <h1 className="section-heading">Bounty board</h1>
           <p className="section-note">
-            Post a small job with a prize. Builders compete on it, the judge picks the best result,
-            and the winner is paid. You get a finished tool.
+            Post a job with a prize. Builders compete, the best result wins.
           </p>
         </div>
         <button type="button" className="btn btn-primary" onClick={() => setPosting((v) => !v)}>
@@ -74,9 +73,8 @@ export function BountyBoard({
         </button>
       </div>
 
-      <p className="bounty-note">
-        Prizes are test credit, no real money.{" "}
-        {shared ? "This board is shared with everyone." : "This board is saved in your browser only."}
+      <p className="share-msg">
+        Test prizes only. {shared ? "Shared with everyone." : "Saved in this browser."}
       </p>
 
       {posting ? (
@@ -140,7 +138,7 @@ export function BountyBoard({
       ) : null}
 
       <div className="preset-row bounty-filters">
-        {(["all", "open", "running", "awarded"] as const).map((f) => (
+        {(["all", "open", "awarded"] as const).map((f) => (
           <button
             key={f}
             type="button"

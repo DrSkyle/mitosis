@@ -5,7 +5,7 @@ import {
   type DynamicRubricItem,
   type StaticAppAudit,
 } from "./components/AppPreviewArena";
-import { CellMark } from "./components/CellMark";
+import { DemoDuel, DuelStage } from "./components/DuelStage";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -289,14 +289,6 @@ const USE_CASES = [
     prompt:
       "Audit a Solidity ERC-20 token with a 1-hour dynamic sell burn (0.5% to 5%) and a 10% permanent supply floor.",
   },
-];
-
-const PIPELINE_STEPS = [
-  "Escrow USDC budget on Arc Testnet",
-  "Mutate parent DNA into 2 competing specialists",
-  "Publish both Child DNA manifests to Walrus via Morse",
-  "Run both Child Agents head-to-head on your brief",
-  "Score deliverables, prune loser & archive winner on Walrus",
 ];
 
 function parseRoute(pathname: string): PageRoute {
@@ -1037,6 +1029,23 @@ export function App() {
     0
   );
   const walrusBlobCount = agents.length + missions.length * 2;
+  const champions = [...agents]
+    .filter((a) => a.alive)
+    .sort((a, b) => (b.tsConservative ?? 0) - (a.tsConservative ?? 0))
+    .slice(0, 3);
+  const lastWinner = missions[0]?.evaluations.find(
+    (e) => e.agentId === missions[0].winningAgentId
+  );
+  const tickerBits = [
+    lastWinner
+      ? `Latest bout won by ${lastWinner.agentName} ${lastWinner.score}/100`
+      : "Fight night is open",
+    champions[0]
+      ? `Top builder: ${champions[0].name}`
+      : "Two builders enter, one wins",
+    "You pay only for the winning build",
+    "Every bout leaves a public receipt",
+  ];
   const livingAgents = agents.filter((a) => a.alive).length;
   const prunedAgents = agents.filter((a) => !a.alive).length;
 
@@ -1052,15 +1061,15 @@ export function App() {
               navigate("/");
             }}
           >
-            Mitosis
+            Mitosis<i>.</i>
           </a>
 
           <nav className="nav-links" aria-label="Primary">
             {(
               [
                 ["/", "Home"],
-                ["/studio", "Studio"],
-                ["/lineage", "Family tree"],
+                ["/studio", "Arena"],
+                ["/lineage", "Champions"],
                 ["/proof", "Proof"],
               ] as const
             ).map(([path, label]) => (
@@ -1089,7 +1098,7 @@ export function App() {
               className="btn btn-secondary"
               onClick={() => void handleConnect()}
             >
-              {walletAddress ? truncateAddress(walletAddress) : "Connect Arc"}
+              {walletAddress ? truncateAddress(walletAddress) : "Connect wallet"}
             </button>
           </div>
         </div>
@@ -1098,18 +1107,30 @@ export function App() {
       <main>
         {route === "/" ? (
           <>
+            <div className="ticker" aria-hidden="true">
+              <div className="ticker-track">
+                {[0, 1].map((n) => (
+                  <div key={n} style={{ display: "inline-flex", gap: 48 }}>
+                    <span>{tickerBits[0]}</span>
+                    <span>{tickerBits[1]}</span>
+                    <span>{tickerBits[2]}</span>
+                    <span>{tickerBits[3]}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <section className="hero-section">
-              <div className="container hero-top">
+              <div className="container">
                 <div className="hero-copy">
-                  <span className="eyebrow">Evolving AI agents on Arc and Walrus</span>
+                  <span className="eyebrow">AI app duels</span>
                   <h1 className="hero-title">
-                    Two AI helpers compete. You keep the winner.
+                    Two AIs build.
+                    <em>You keep the winner.</em>
                   </h1>
                   <p className="hero-subline">
-                    Describe a task, like a trip plan, a resume rewrite, or a
-                    small web app. Mitosis splits one agent into two rivals,
-                    judges their work side by side, and keeps the one that does
-                    it best.
+                    Describe an app. Two builders race. You pay only for the
+                    better one.
                   </p>
                   <div className="hero-actions">
                     <button
@@ -1117,14 +1138,14 @@ export function App() {
                       className="btn btn-primary btn-lg"
                       onClick={() => navigate("/studio")}
                     >
-                      Start a round
+                      Start a bout
                     </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-lg"
                       onClick={() => navigate("/lineage")}
                     >
-                      See the family tree
+                      Meet the champions
                     </button>
                   </div>
                   {walletError ? (
@@ -1134,36 +1155,57 @@ export function App() {
                   ) : null}
                 </div>
 
-                <div className="hero-art" aria-hidden="true">
-                  <CellMark variant="divide" size={320} />
-                  <div className="hero-tags">
-                    <span className="tag tag--a">Specialist A</span>
-                    <span className="tag tag--b">Specialist B</span>
-                  </div>
+                <div className="hero-stage" aria-label="Example duel">
+                  <DemoDuel />
                 </div>
-              </div>
 
-              <div className="container">
                 <div className="stat-strip">
                   <div className="stat-card">
-                    <span className="stat-label">USDC paid out on Arc</span>
+                    <span className="stat-label">Bouts fought</span>
+                    <span className="stat-value mono">
+                      {Math.max(missions.length, onChainMissions)}
+                    </span>
+                  </div>
+                  <div className="stat-card">
+                    <span className="stat-label">Paid to winners (USDC)</span>
                     <span className="stat-value mono">
                       {totalUsdcSettled.toFixed(2)}
                     </span>
                   </div>
                   <div className="stat-card">
-                    <span className="stat-label">DNA files on Walrus</span>
-                    <span className="stat-value mono">{walrusBlobCount}</span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Agents alive / pruned</span>
+                    <span className="stat-label">Builders alive / retired</span>
                     <span className="stat-value mono">
                       {livingAgents} / {prunedAgents}
                     </span>
                   </div>
                   <div className="stat-card">
-                    <span className="stat-label">Missions on Arc</span>
-                    <span className="stat-value mono">{onChainMissions}</span>
+                    <span className="stat-label">Receipts on Walrus</span>
+                    <span className="stat-value mono">{walrusBlobCount}</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="how-section">
+              <div className="container">
+                <div className="section-header">
+                  <h2 className="section-heading">How a bout works</h2>
+                </div>
+                <div className="steps-grid">
+                  <div className="step-cell">
+                    <span className="step-num mono">1</span>
+                    <h3 className="step-title">Describe</h3>
+                    <p className="step-desc">Say what app you want, in plain words.</p>
+                  </div>
+                  <div className="step-cell">
+                    <span className="step-num mono">2</span>
+                    <h3 className="step-title">Duel</h3>
+                    <p className="step-desc">Two builders make their own version. A judge scores both.</p>
+                  </div>
+                  <div className="step-cell">
+                    <span className="step-num mono">3</span>
+                    <h3 className="step-title">Keep the winner</h3>
+                    <p className="step-desc">Download it. You pay only for the winning build.</p>
                   </div>
                 </div>
               </div>
@@ -1173,69 +1215,98 @@ export function App() {
               <div className="container">
                 <div className="section-header">
                   <div>
-                    <h2 className="section-heading">Start with a task</h2>
+                    <h2 className="section-heading">Pick a fight</h2>
                     <p className="section-note">
-                      Pick one to load a ready-made brief into the studio.
+                      One tap loads it into the arena. Or write your own.
                     </p>
                   </div>
                 </div>
-
                 <div className="usecase-grid">
-                  {APP_USE_CASES.map((uc) => (
-                    <button
-                      key={uc.id}
-                      type="button"
-                      className="usecase-card"
-                      onClick={() => launchUseCase(uc)}
-                    >
-                      <CellMark variant="single" size={56} />
-                      <strong className="usecase-title">{uc.title}</strong>
-                      <span className="usecase-tagline">{uc.tagline}</span>
-                      <span className="usecase-prompt">{uc.prompt}</span>
-                    </button>
-                  ))}
+                  {APP_USE_CASES.map((uc) => {
+                    const [left, right] = uc.tagline.split(" vs. ");
+                    return (
+                      <button
+                        key={uc.id}
+                        type="button"
+                        className="usecase-card"
+                        onClick={() => launchUseCase(uc)}
+                      >
+                        <strong className="usecase-title">{uc.title}</strong>
+                        <span className="usecase-tagline">
+                          <span className="vs-chip vs-chip--a">{left}</span>
+                          <span>vs</span>
+                          <span className="vs-chip vs-chip--b">{right}</span>
+                        </span>
+                        <span className="usecase-cta">Fight this →</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </section>
 
-            <section className="how-section">
+            <section className="champs-section">
               <div className="container">
                 <div className="section-header">
                   <div>
-                    <h2 className="section-heading">How a round works</h2>
+                    <h2 className="section-heading">Champions</h2>
                     <p className="section-note">
-                      Every round leaves a permanent record on Walrus and Arc.
+                      Winners climb the ladder, and their children inherit the
+                      craft.
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate("/lineage")}
+                  >
+                    Full family tree
+                  </button>
                 </div>
+                <table className="champ-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Builder</th>
+                      <th>Rating</th>
+                      <th className="hide-sm">Wins</th>
+                      <th className="hide-sm">Generation</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {champions.map((a, i) => (
+                      <tr key={a.id}>
+                        <td className="champ-rank">{i + 1}</td>
+                        <td className="champ-name">{a.name}</td>
+                        <td className="mono">
+                          {a.elo ?? Math.round(1000 + (a.tsConservative ?? 0) * 20)}
+                        </td>
+                        <td className="mono hide-sm">{a.wins}</td>
+                        <td className="mono hide-sm">Gen {a.generation}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
 
-                <div className="steps-grid">
-                  <div className="step-cell">
-                    <CellMark variant="divide" size={96} />
-                    <span className="step-num mono">Step 1</span>
-                    <h3 className="step-title">Split</h3>
-                    <p className="step-desc">
-                      One agent becomes two rivals with different strategies.
-                      Both of their DNA files are saved to Walrus.
-                    </p>
+            <section className="why-section">
+              <div className="container">
+                <div className="section-header">
+                  <h2 className="section-heading">Why people use it</h2>
+                </div>
+                <div className="why-grid">
+                  <div className="why-card">
+                    <h3>Get a real app</h3>
+                    <p>A calculator, timer, quiz or tracker, ready to download. No code needed.</p>
                   </div>
-                  <div className="step-cell">
-                    <CellMark variant="single" size={96} />
-                    <span className="step-num mono">Step 2</span>
-                    <h3 className="step-title">Compare</h3>
-                    <p className="step-desc">
-                      Both rivals work on your brief. A judge scores the two
-                      results side by side, so you can see the difference.
-                    </p>
+                  <div className="why-card">
+                    <h3>Never gamble on one try</h3>
+                    <p>You always see two versions and a score, so the best one wins.</p>
                   </div>
-                  <div className="step-cell">
-                    <CellMark variant="winner" size={96} />
-                    <span className="step-num mono">Step 3</span>
-                    <h3 className="step-title">Keep the winner</h3>
-                    <p className="step-desc">
-                      The winner earns USDC on Arc and can be bred again. Its
-                      parent and grandparent earn royalties from each new round.
-                    </p>
+                  <div className="why-card">
+                    <h3>Check the receipt</h3>
+                    <p>Every bout and payout is saved publicly, so anyone can verify it.</p>
                   </div>
                 </div>
               </div>
@@ -1247,102 +1318,33 @@ export function App() {
           <section className="studio-section">
             <div className="container">
               <div className="section-header">
-                <h1 className="section-heading">Round studio</h1>
-                <p className="section-note">
-                  Pick a task or write your own. Connect Arc Testnet to lock a
-                  test-USDC cap, or just run it without a wallet.
-                </p>
+                <div>
+                  <h1 className="section-heading">Start a bout</h1>
+                  <p className="section-note">
+                    Describe your app, then press start. Two builders do the rest.
+                  </p>
+                </div>
               </div>
 
               <div className="studio-grid">
                 <form className="studio-form" onSubmit={handleRunMission}>
                   <div className="field-group">
-                    <span className="field-label">
-                      Clade speciation (organic emergence or seed your own)
-                    </span>
-                    <div className="preset-row">
-                      <button
-                        type="button"
-                        className={
-                          selectedSquad === "auto"
-                            ? "preset-btn preset-btn--active"
-                            : "preset-btn"
-                        }
-                        onClick={() => setSelectedSquad("auto")}
-                      >
-                        Auto-Emerge (DNS Speciation)
-                      </button>
-                      {emergedClades.map((clade) => (
-                        <button
-                          key={clade}
-                          type="button"
-                          className={
-                            selectedSquad === clade
-                              ? "preset-btn preset-btn--active"
-                              : "preset-btn"
-                          }
-                          onClick={() => setSelectedSquad(clade)}
-                        >
-                          {clade.charAt(0).toUpperCase() + clade.slice(1)}
-                        </button>
-                      ))}
-                      <input
-                        type="text"
-                        className="field-input mono"
-                        style={{ maxWidth: "200px", minHeight: "36px", padding: "4px 10px", fontSize: "0.8rem" }}
-                        placeholder="or seed custom clade…"
-                        value={selectedSquad === "auto" ? "" : selectedSquad}
-                        onChange={(e) =>
-                          setSelectedSquad(
-                            e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
-                          )
-                        }
-                      />
-                    </div>
+                    <label htmlFor="mission-prompt" className="field-label">
+                      {missionMode === "app"
+                        ? "1 · What app should they build?"
+                        : "1 · What should they compete on?"}
+                    </label>
+                    <textarea
+                      id="mission-prompt"
+                      className="field-textarea field-textarea--hero"
+                      value={prompt}
+                      placeholder="A focus timer with a task list and a chime…"
+                      onChange={(e) => setPrompt(e.target.value)}
+                      required
+                    />
                   </div>
 
-                  <div className="mode-switcher" role="tablist" aria-label="Mission mode">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "app"}
-                      className={
-                        missionMode === "app"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("app");
-                        if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(APP_USE_CASES[0].id);
-                          setPrompt(APP_USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Live App Builder
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={missionMode === "text"}
-                      className={
-                        missionMode === "text"
-                          ? "mode-tab mode-tab--active"
-                          : "mode-tab"
-                      }
-                      onClick={() => {
-                        setMissionMode("text");
-                        if (!USE_CASES.some((u) => u.id === selectedCategory)) {
-                          setSelectedCategory(USE_CASES[0].id);
-                          setPrompt(USE_CASES[0].prompt);
-                        }
-                      }}
-                    >
-                      Strategy &amp; Research
-                    </button>
-                  </div>
-
-                  <div className="preset-row">
+                  <div className="preset-row" aria-label="Example challenges">
                     {(missionMode === "app" ? APP_USE_CASES : USE_CASES).map(
                       (uc) => (
                         <button
@@ -1364,65 +1366,118 @@ export function App() {
                     )}
                   </div>
 
-                  <div className="field-group">
-                    <label htmlFor="mission-prompt" className="field-label">
-                      {missionMode === "app"
-                        ? "What interactive web app should two rival builders race to create?"
-                        : "What do you want two AI specialists to compete on?"}
-                    </label>
-                    <textarea
-                      id="mission-prompt"
-                      className="field-textarea"
-                      value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      required
-                    />
+                  <div className="form-footer">
+                    <button
+                      type="submit"
+                      className="btn btn-primary btn-fight"
+                      disabled={activeJobs.length >= 2}
+                    >
+                      {activeJobs.length >= 2
+                        ? "2 bouts running…"
+                        : activeJobs.length === 1
+                          ? "Start a 2nd bout"
+                          : "2 · Start the duel"}
+                    </button>
+                    <span className="metric-label mono">
+                      {executionMode === "direct"
+                        ? "One builder, no duel"
+                        : `Up to ${budgetUsdc} USDC · unused budget is refunded`}
+                      {walletAddress ? "" : " · no wallet needed"}
+                    </span>
+                    {runError ? (
+                      <span className="status-line status-line--error" role="status">
+                        {runError}
+                      </span>
+                    ) : null}
                   </div>
 
-                  <div className="form-split">
-                    <div className="field-group">
-                      <label htmlFor="mission-budget" className="field-label">
-                        Max budget cap (USDC · unused refunded)
-                      </label>
-                      <input
-                        id="mission-budget"
-                        type="number"
-                        min="0.01"
-                        step="any"
-                        className="field-input mono"
-                        value={budgetUsdc}
-                        onChange={(e) => setBudgetUsdc(e.target.value)}
-                        required
-                      />
-                      <span className="metric-label mono">
-                        {executionMode === "direct"
-                          ? "Fair estimate: ~$0.03–$0.05 USDC · Direct run (no mutation). Any excess cap is unspent."
-                          : Number(budgetUsdc) >= 1
-                            ? "Tier 3 · Pro Tournament (est. ~$0.18–$0.25 USDC charged; excess cap refunded)"
-                            : Number(budgetUsdc) >= 0.1
-                              ? "Tier 2 · Deep Reflexion (est. ~$0.10–$0.16 USDC charged; excess cap refunded)"
-                              : "Tier 1 · Quick Sprint (2 specialists + Judge · capped at your max)"}
-                      </span>
-                    </div>
+                  <details className="advanced">
+                    <summary>Advanced settings</summary>
+                    <div className="advanced-body">
+                      <div className="mode-switcher" role="tablist" aria-label="Mission mode">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={missionMode === "app"}
+                          className={
+                            missionMode === "app" ? "mode-tab mode-tab--active" : "mode-tab"
+                          }
+                          onClick={() => {
+                            setMissionMode("app");
+                            if (!APP_USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(APP_USE_CASES[0].id);
+                              setPrompt(APP_USE_CASES[0].prompt);
+                            }
+                          }}
+                        >
+                          Build an app
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={missionMode === "text"}
+                          className={
+                            missionMode === "text" ? "mode-tab mode-tab--active" : "mode-tab"
+                          }
+                          onClick={() => {
+                            setMissionMode("text");
+                            if (!USE_CASES.some((u) => u.id === selectedCategory)) {
+                              setSelectedCategory(USE_CASES[0].id);
+                              setPrompt(USE_CASES[0].prompt);
+                            }
+                          }}
+                        >
+                          Write a brief
+                        </button>
+                      </div>
 
-                    <div className="field-group">
-                      <label htmlFor="parent-agent-select" className="field-label">
-                        Choose agent ({livingAgentOptions.length} living)
-                      </label>
-                      <select
-                        id="parent-agent-select"
-                        className="field-input mono"
-                        value={selectedParent.id}
-                        onChange={(e) => setSelectedParentId(Number(e.target.value))}
-                      >
-                        {livingAgentOptions.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            #{a.id} {a.name} (Gen {a.generation} · TS{" "}
-                            {(a.tsConservative ?? 0).toFixed(1)})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="preset-row" style={{ marginTop: "4px" }}>
+                      <div className="form-split">
+                        <div className="field-group">
+                          <label htmlFor="mission-budget" className="field-label">
+                            Budget cap (USDC)
+                          </label>
+                          <input
+                            id="mission-budget"
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            className="field-input mono"
+                            value={budgetUsdc}
+                            onChange={(e) => setBudgetUsdc(e.target.value)}
+                            required
+                          />
+                          <span className="metric-label mono">
+                            {executionMode === "direct"
+                              ? "About $0.03–$0.05 for a direct run"
+                              : Number(budgetUsdc) >= 1
+                                ? "Pro tournament · about $0.18–$0.25"
+                                : Number(budgetUsdc) >= 0.1
+                                  ? "Deep reflexion · about $0.10–$0.16"
+                                  : "Quick sprint · capped at your max"}
+                          </span>
+                        </div>
+
+                        <div className="field-group">
+                          <label htmlFor="parent-agent-select" className="field-label">
+                            Starting builder ({livingAgentOptions.length} alive)
+                          </label>
+                          <select
+                            id="parent-agent-select"
+                            className="field-input mono"
+                            value={selectedParent.id}
+                            onChange={(e) => setSelectedParentId(Number(e.target.value))}
+                          >
+                            {livingAgentOptions.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                #{a.id} {a.name} (Gen {a.generation} · TS{" "}
+                                {(a.tsConservative ?? 0).toFixed(1)})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="preset-row">
                         <button
                           type="button"
                           className={
@@ -1432,7 +1487,7 @@ export function App() {
                           }
                           onClick={() => setExecutionMode("mutate")}
                         >
-                          Mutate &amp; Compete (2 children)
+                          Duel (2 builders)
                         </button>
                         <button
                           type="button"
@@ -1443,122 +1498,118 @@ export function App() {
                           }
                           onClick={() => setExecutionMode("direct")}
                         >
-                          Direct Run (no mutation)
+                          Solo run
                         </button>
                       </div>
-                    </div>
-                  </div>
 
-                  <SkillGenePool
-                    skills={skills}
-                    onToggleSkill={handleToggleSkill}
-                    onAddSkill={handleAddSkill}
-                    onRemoveSkill={handleRemoveSkill}
-                    onThompsonSelect={handleThompsonSelect}
-                  />
+                      <div className="field-group">
+                        <span className="field-label">Family (clade)</span>
+                        <div className="preset-row">
+                          <button
+                            type="button"
+                            className={
+                              selectedSquad === "auto"
+                                ? "preset-btn preset-btn--active"
+                                : "preset-btn"
+                            }
+                            onClick={() => setSelectedSquad("auto")}
+                          >
+                            Auto
+                          </button>
+                          {emergedClades.map((clade) => (
+                            <button
+                              key={clade}
+                              type="button"
+                              className={
+                                selectedSquad === clade
+                                  ? "preset-btn preset-btn--active"
+                                  : "preset-btn"
+                              }
+                              onClick={() => setSelectedSquad(clade)}
+                            >
+                              {clade.charAt(0).toUpperCase() + clade.slice(1)}
+                            </button>
+                          ))}
+                          <input
+                            type="text"
+                            className="field-input mono"
+                            style={{ maxWidth: "200px", minHeight: "36px", padding: "4px 10px", fontSize: "0.8rem" }}
+                            placeholder="or name a new one…"
+                            value={selectedSquad === "auto" ? "" : selectedSquad}
+                            onChange={(e) =>
+                              setSelectedSquad(
+                                e.target.value.trim() ? e.target.value.trim().toLowerCase() : "auto"
+                              )
+                            }
+                          />
+                        </div>
+                      </div>
 
-                  <details className="byok-details">
-                    <summary className="byok-summary">
-                      Optional: connect your own OpenAI / OpenRouter API key
-                    </summary>
-                    <div className="byok-body">
-                      <input
-                        type="password"
-                        placeholder="sk-..."
-                        className="field-input mono"
-                        value={byokApiKey}
-                        onChange={(e) => setByokApiKey(e.target.value)}
+                      <SkillGenePool
+                        skills={skills}
+                        onToggleSkill={handleToggleSkill}
+                        onAddSkill={handleAddSkill}
+                        onRemoveSkill={handleRemoveSkill}
+                        onThompsonSelect={handleThompsonSelect}
                       />
-                      <input
-                        type="text"
-                        placeholder="gpt-4o-mini"
-                        className="field-input mono"
-                        value={byokModel}
-                        onChange={(e) => setByokModel(e.target.value)}
-                      />
+
+                      <details className="byok-details">
+                        <summary className="byok-summary">
+                          Use your own OpenAI / OpenRouter key
+                        </summary>
+                        <div className="byok-body">
+                          <input
+                            type="password"
+                            placeholder="sk-..."
+                            className="field-input mono"
+                            value={byokApiKey}
+                            onChange={(e) => setByokApiKey(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            placeholder="gpt-4o-mini"
+                            className="field-input mono"
+                            value={byokModel}
+                            onChange={(e) => setByokModel(e.target.value)}
+                          />
+                        </div>
+                      </details>
                     </div>
                   </details>
-
-                  <div className="form-footer">
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={activeJobs.length >= 2}
-                    >
-                      {activeJobs.length >= 2
-                        ? "2 missions running…"
-                        : activeJobs.length === 1
-                          ? "Run 2nd mission in parallel"
-                          : executionMode === "direct"
-                            ? `Run ${selectedParent.name} directly`
-                            : walletAddress
-                              ? "Fund cap & spawn specialists"
-                              : "Spawn specialists now"}
-                    </button>
-                    {activeJobs.length > 0 ? (
-                      <span className="metric-label mono" role="status">
-                        Running {activeJobs.length} job{activeJobs.length > 1 ? "s" : ""} in background · saved locally via IndexedDB
-                      </span>
-                    ) : null}
-                    {runError ? (
-                      <span
-                        className="status-line status-line--error"
-                        role="status"
-                      >
-                        {runError}
-                      </span>
-                    ) : null}
-                  </div>
                 </form>
 
-                <aside className="pipeline-panel">
-                  <div className="parent-meta-row">
-                    <span className="parent-name">Live evolution pipeline</span>
-                    <span className="parent-gen mono">
-                      {running
-                        ? "Running"
-                        : activeStep === 5
-                          ? "Complete"
-                          : "Ready"}
-                    </span>
-                  </div>
-
-                  <ol className="pipeline-list">
-                    {PIPELINE_STEPS.map((label, idx) => {
-                      const stateClass =
-                        activeStep > idx
-                          ? "pipeline-step pipeline-step--done"
-                          : activeStep === idx
-                            ? "pipeline-step pipeline-step--active"
-                            : "pipeline-step";
-                      return (
-                        <li key={label} className={stateClass}>
-                          <span className="pipeline-badge mono">
-                            {activeStep > idx ? (
-                              <span className="pipeline-tick" aria-label="done" />
-                            ) : (
-                              `0${idx + 1}`
-                            )}
-                          </span>
-                          <span>{label}</span>
-                        </li>
-                      );
-                    })}
-                  </ol>
-
-                  <div className="royalty-note">
-                    <strong>Active parent:</strong> {selectedParent.name} (
-                    {selectedParent.role}).{" "}
-                    <button
-                      type="button"
-                      className="blob-button mono"
-                      onClick={() =>
-                        void handleInspectBlob(selectedParent.dnaBlob)
-                      }
-                    >
-                      Inspect Walrus DNA
-                    </button>
-                  </div>
+                <aside className={running ? "pipeline-panel pipeline-panel--live" : "pipeline-panel"}>
+                  {(() => {
+                    const showResult = !running && latestMission;
+                    const evA = showResult ? latestMission.evaluations[0] : undefined;
+                    const evB = showResult ? latestMission.evaluations[1] : undefined;
+                    const winnerSide = showResult
+                      ? latestMission.winningAgentId === evA?.agentId
+                        ? "a"
+                        : latestMission.winningAgentId === evB?.agentId
+                          ? "b"
+                          : null
+                      : null;
+                    return (
+                      <DuelStage
+                        nameA={evA?.agentName ?? "Builder A"}
+                        nameB={evB?.agentName ?? "Builder B"}
+                        subA={evA?.role}
+                        subB={evB?.role}
+                        activeStep={running ? activeStep : showResult ? 5 : -1}
+                        scoreA={evA?.score}
+                        scoreB={evB?.score}
+                        winner={winnerSide}
+                        idleNote="Describe an app and press start"
+                      />
+                    );
+                  })()}
+                  {running ? (
+                    <p className="royalty-note mono" role="status">
+                      {activeJobs.length} bout{activeJobs.length > 1 ? "s" : ""} running
+                      · you can leave this page, results are saved
+                    </p>
+                  ) : null}
                 </aside>
               </div>
 
@@ -1594,7 +1645,7 @@ export function App() {
                   <div className="mission-head">
                     <div>
                       <h2 className="section-heading">
-                        Duel #{latestMission.id}
+                        Bout #{latestMission.id}
                       </h2>
                       <p className="section-note">
                         {latestMission.prompt}
@@ -1841,10 +1892,10 @@ export function App() {
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">Agent lineage tree</h1>
+                  <h1 className="section-heading">Champions &amp; family tree</h1>
                   <p className="section-note">
-                    Surviving winners reproduce into higher generations and earn
-                    perpetual USDC royalties when hired again.
+                    Winners breed the next generation. Each family line earns royalties
+                    when its builders get hired again.
                   </p>
                 </div>
                 <div className="preset-row">
@@ -2019,10 +2070,9 @@ export function App() {
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">On-chain & Walrus proof</h1>
+                  <h1 className="section-heading">Proof</h1>
                   <p className="section-note">
-                    Every mission settles in native USDC on Arc Testnet and
-                    archives its DNA and deliverables on Walrus via Morse.
+                    Every bout settles on-chain and is archived on Walrus, so anyone can check the result.
                   </p>
                 </div>
                 <div className="result-actions">
@@ -2063,14 +2113,14 @@ export function App() {
               {missions.length === 0 ? (
                 <div className="empty-ledger">
                   <p className="section-note">
-                    No missions settled in this session yet.
+                    No bouts yet.
                   </p>
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={() => navigate("/studio")}
                   >
-                    Run your first mission
+                    Start your first bout
                   </button>
                 </div>
               ) : (
@@ -2083,7 +2133,7 @@ export function App() {
                       <article key={mission.id} className="mission-entry">
                         <div className="mission-head">
                           <h2 className="mission-prompt">
-                            Mission #{mission.id} · Winner:{" "}
+                            Bout #{mission.id} · Winner:{" "}
                             {winnerEval?.agentName ?? `Agent #${mission.winningAgentId}`}
                           </h2>
                           <span className="mission-budget mono">
@@ -2139,7 +2189,7 @@ export function App() {
 
       <footer className="site-footer">
         <div className="container footer-inner">
-          <span className="wordmark">Mitosis</span>
+          <span className="wordmark">Mitosis<i>.</i></span>
           <span className="mono">
             Arc Testnet ({truncateAddress(escrowAddress)}) · Walrus Testnet via
             Morse

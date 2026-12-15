@@ -6,56 +6,54 @@
   --space-md: 16px;
   --space-lg: 24px;
   --space-xl: 40px;
-  --space-2xl: 64px;
+  --space-2xl: 72px;
   --space-3xl: 112px;
 
-  --text-xs: 0.78rem;
-  --text-sm: 0.9rem;
-  --text-md: 1.05rem;
-  --text-lg: 1.3rem;
-  --text-xl: 1.6rem;
-  --text-2xl: 2.2rem;
-  --text-display: clamp(3.4rem, 9vw, 8.6rem);
-  --text-section: clamp(2.6rem, 5vw, 4.6rem);
+  --text-xs: 0.74rem;
+  --text-sm: 0.88rem;
+  --text-md: 1rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.5rem;
+  --text-display: clamp(3.2rem, 10.5vw, 8.2rem);
+  --text-section: clamp(2.4rem, 5vw, 4rem);
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --dur-micro: 120ms;
-  --dur-short: 220ms;
+  --dur-short: 240ms;
 
-  --container: 1320px;
-  --gutter: clamp(20px, 4vw, 56px);
+  --container: 1240px;
+  --gutter: clamp(18px, 4vw, 48px);
 
-  /* Riso specimen palette: newsprint ground, ink black, cobalt, sun yellow, vermilion. */
-  --color-paper: #f3eee4;
-  --color-paper-2: #ebe4d6;
-  --color-paper-3: #ddd4c1;
-  --color-card: #fffcf5;
-  --color-ink: #151413;
-  --color-ink-2: #3b3934;
-  --color-muted: #6e6a60;
-  --color-rule: #151413;
-  --color-accent: #ff4b2b;
-  --color-accent-hover: #e53a1a;
-  --color-accent-ink: #151413;
-  --color-accent-text: #c52a10;
-  --color-blue: #2340d8;
-  --color-yellow: #ffc81e;
-  --color-focus: #2340d8;
-  --color-pruned: #8c877b;
-  --color-cell-a: #ffc81e;
-  --color-cell-b: #8fa9ff;
-  --color-cell-ink: #151413;
+  /* Split Screen: cream paper, ink outlines, orange corner vs teal corner, gold champion. */
+  --color-bg: #fff6e6;
+  --color-panel: #fffdf7;
+  --color-panel-2: #ffeccb;
+  --color-line: #14110f;
+  --color-text: #14110f;
+  --color-muted: #5a5048;
+  --color-dim: #8a7f72;
 
-  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
-  --font-body: "Archivo", "Helvetica Neue", Arial, sans-serif;
-  --font-outlier: "IBM Plex Mono", ui-monospace, monospace;
+  --color-a: #ff6a2b;      /* Corner A: orange */
+  --color-a-text: #b8440c;
+  --color-a-dim: #ff6a2b22;
+  --color-b: #1fb8c9;      /* Corner B: teal */
+  --color-b-text: #0b6f7c;
+  --color-b-dim: #1fb8c922;
+  --color-gold: #ffd23f;
+  --color-ink-on-a: #14110f;
 
-  --radius-card: 0px;
-  --radius-pill: 0px;
-  --border-strong: 2px solid var(--color-ink);
-  --shadow-pop: 6px 6px 0 var(--color-ink);
-  --shadow-pop-sm: 4px 4px 0 var(--color-ink);
-  --rule-hair: 2px;
+  --color-accent: var(--color-a);
+  --color-focus: #14110f;
+  --color-pruned: #8a7f72;
+  --shadow-pop: 5px 5px 0 #14110f;
+  --shadow-pop-sm: 3px 3px 0 #14110f;
+
+  --font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+
+  --radius: 12px;
+  --radius-lg: 20px;
   --z-sticky-nav: 300;
   --z-modal: 400;
 }

@@ -17,19 +17,17 @@ function openHtml(html: string) {
 
 export function MyApps({
   apps,
-  onDownload,
   onRemake,
   onMake,
 }: {
   apps: LibraryApp[];
-  onDownload: (html: string, filename: string) => void;
   onRemake: (prompt: string, html: string) => void;
   onMake: () => void;
 }) {
   return (
     <section className="container myapps">
       <h1 className="section-heading">Your apps</h1>
-      <p className="section-note">Every duel winner you made, saved in this browser. Share one to get a public link.</p>
+      <p className="section-note">Your duel winners, saved in this browser.</p>
       {apps.length === 0 ? (
         <div className="myapps-empty">
           <p>Nothing here yet. Your first app takes about two minutes.</p>
@@ -51,7 +49,6 @@ export function MyApps({
               <h3 className="myapp-title">{a.title}</h3>
               <div className="myapp-actions">
                 <button type="button" className="preset-btn" onClick={() => openHtml(a.html)}>Open</button>
-                <button type="button" className="preset-btn" onClick={() => onDownload(a.html, `mitosis-app-${a.id}.html`)}>Download</button>
                 <ShareButton html={a.html} />
                 <button type="button" className="preset-btn" onClick={() => onRemake(a.prompt, a.html)}>Change it</button>
               </div>

@@ -718,3 +718,17 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .bounty-check { display: flex; gap: 10px; align-items: flex-start; font-size: var(--text-sm); color: var(--color-muted); }
 .bounty-check input { margin-top: 3px; accent-color: var(--color-a); }
 .bounty-escrow { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+
+/* Declutter */
+.fold { margin-top: var(--space-lg); border-top: 1px solid var(--color-line); padding-top: var(--space-md); }
+.fold > summary { cursor: pointer; color: var(--color-muted); font-size: var(--text-sm); list-style: none; }
+.fold > summary::before { content: "+ "; }
+.fold[open] > summary::before { content: "\2212  "; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold[open] > summary { margin-bottom: var(--space-md); }
+.footer-links { display: flex; gap: var(--space-lg); font-size: var(--text-sm); }
+.footer-links a { color: var(--color-muted); text-decoration: none; }
+.footer-links a:hover { color: var(--color-text); }
+.footer-inner { flex-wrap: wrap; gap: var(--space-md); }
+.footer-net { color: var(--color-dim); }
+.hero-duel-note { color: var(--color-muted); }

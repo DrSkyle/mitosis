@@ -31,6 +31,7 @@ export interface OverlayLive {
 
 function stageText(p: LaneProgress | null): string {
   if (!p) return "Starting…";
+  if (p.stage === "planning") return "Planning the app";
   if (p.stage === "writing") return "Writing the app";
   if (p.stage === "fixing") return `Checking and fixing${p.round ? ` · round ${p.round}` : ""}`;
   if (p.stage === "done") return "Finished";

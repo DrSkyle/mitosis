@@ -107,6 +107,7 @@ interface CandidateEvaluation {
   critique: string;
   outputPreview?: string;
   fullOutput?: string;
+  brief?: string;
 }
 
 interface MissionRecord {
@@ -393,6 +394,7 @@ export function App() {
   const [budgetUsdc, setBudgetUsdc] = useState<string>("0.15");
   const [byokApiKey, setByokApiKey] = useState<string>("");
   const [byokModel, setByokModel] = useState<string>("gpt-4o-mini");
+  const [byokBaseUrl, setByokBaseUrl] = useState<string>("https://api.openai.com/v1");
 
   const [lineageFilter, setLineageFilter] = useState<"all" | "alive" | "pruned">(
     "all"
@@ -857,8 +859,10 @@ export function App() {
           budgetUsdc: numericBudget,
           sponsorWallet: walletAddress ?? undefined,
           arcFundingTxHash,
+          // BYOK: sent with this request only. Model and endpoint go along only when a key is given.
           byokApiKey: byokApiKey.trim() || undefined,
-          byokModel: byokModel.trim() || undefined,
+          byokModel: byokApiKey.trim() ? byokModel.trim() || undefined : undefined,
+          byokBaseUrl: byokApiKey.trim() ? byokBaseUrl.trim() || undefined : undefined,
         },
         (e) => {
           if (e.type === "model") {
@@ -2035,6 +2039,16 @@ export function App() {
                             value={byokApiKey}
                             onChange={(e) => setByokApiKey(e.target.value)}
                           />
+                          <select
+                            className="field-input mono"
+                            value={byokBaseUrl}
+                            onChange={(e) => setByokBaseUrl(e.target.value)}
+                          >
+                            <option value="https://api.openai.com/v1">OpenAI</option>
+                            <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+                            <option value="https://api.together.xyz/v1">Together</option>
+                            <option value="https://api.groq.com/openai/v1">Groq</option>
+                          </select>
                           <input
                             type="text"
                             placeholder="gpt-4o-mini"
@@ -2042,6 +2056,7 @@ export function App() {
                             value={byokModel}
                             onChange={(e) => setByokModel(e.target.value)}
                           />
+                          <p className="muted">Your key stays in this tab and is sent only with each run. It is never saved or published.</p>
                         </div>
                       </details>
                     </div>

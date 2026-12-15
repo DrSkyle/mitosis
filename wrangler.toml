@@ -16,3 +16,18 @@ WALRUS_AGGREGATOR_URL = "https://aggregator.walrus-testnet.walrus.space"
 WALRUS_EPOCHS = "5"
 MITOSIS_ESCROW_ADDRESS = "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B"
 ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io"
+
+# Non-production (Workers Builds "preview") deploys run `wrangler preview`,
+# which requires a previews block. Values are testnet-only and do not point at
+# production Walrus/Arc resources. The AI binding is needed for the preview too.
+[previews]
+
+[previews.vars]
+WALRUS_PUBLISHER_URL = "https://walrus-testnet-publisher.nami.cloud"
+WALRUS_AGGREGATOR_URL = "https://aggregator.walrus-testnet.walrus.space"
+WALRUS_EPOCHS = "5"
+MITOSIS_ESCROW_ADDRESS = "0xff24Ea302Fb9122d7A41AcCE00CfAcBAcd31B85B"
+ARC_TESTNET_RPC_URL = "https://rpc.testnet.arc.io"
+
+[previews.ai]
+binding = "AI"

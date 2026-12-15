@@ -659,3 +659,15 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
   .lookup-bar { grid-template-columns: 1fr; }
   .lane-step em { font-size: 0.6rem; }
 }
+
+.preview-art { transition: clip-path 600ms var(--ease-out); }
+.lane-bar { height: 6px; border-radius: 99px; background: #00000014; overflow: hidden; }
+.lane-bar i { display: block; height: 100%; background: var(--color-text); border-radius: 99px; transition: width 500ms var(--ease-out); }
+.badge--ahead { background: var(--color-b-dim); color: var(--color-b-text); border: 1px solid var(--color-b); }
+.template-info { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 0.92rem; color: var(--color-muted); }
+.template-limit { color: var(--color-text); }
+.honest-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-xl); margin-top: var(--space-xl); }
+.honest-grid h3 { font: 500 1.3rem var(--font-display); margin-bottom: 8px; }
+.honest-grid ul { padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: var(--color-muted); font-size: 0.92rem; }
+.honest-grid > div:last-child ul { border-left: 3px solid var(--color-b); padding-left: 22px; }
+@media (max-width: 60rem) { .honest-grid { grid-template-columns: 1fr; } }

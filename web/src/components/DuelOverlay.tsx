@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { PreviewArt, type PreviewKind } from "./PreviewArt";
-import { STAGE_LABELS } from "./DuelStage";
 
 export interface OverlayEval {
   agentId: number;
@@ -8,12 +7,35 @@ export interface OverlayEval {
   role: string;
   score: number;
   finishedMs?: number;
+  buildStatus?: "finished" | "failed";
 }
 
 export interface OverlayMission {
   winningAgentId: number;
   modelEngine?: string;
+  firstFinisherAgentId?: number;
   evaluations: OverlayEval[];
+}
+
+export interface LaneProgress {
+  stage: string;
+  pct: number;
+  round?: number;
+  doneMs?: number;
+}
+export interface OverlayLive {
+  a: LaneProgress | null;
+  b: LaneProgress | null;
+  model?: string;
+}
+
+function stageText(p: LaneProgress | null): string {
+  if (!p) return "Starting…";
+  if (p.stage === "writing") return "Writing the app";
+  if (p.stage === "fixing") return `Checking and fixing${p.round ? ` · round ${p.round}` : ""}`;
+  if (p.stage === "done") return "Finished";
+  if (p.stage === "failed") return "Stopped";
+  return p.stage;
 }
 
 export type PredictionOutcome = "won" | "lost" | "void" | null;
@@ -30,6 +52,7 @@ interface DuelOverlayProps {
   points: number;
   pick: "a" | "b" | null;
   outcome: PredictionOutcome;
+  live: OverlayLive;
   onPick: (side: "a" | "b") => void;
   onMinimize: () => void;
   onOpen: () => void;
@@ -47,8 +70,8 @@ function clock(ms: number) {
 
 export function DuelOverlay(props: DuelOverlayProps) {
   const {
-    view, running, activeStep, startedAt, prompt, error, kind, mission,
-    points, pick, outcome,
+    view, running, startedAt, prompt, error, kind, mission,
+    points, pick, outcome, live,
   } = props;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -75,13 +98,31 @@ export function DuelOverlay(props: DuelOverlayProps) {
 
   const evalA = mission?.evaluations[0];
   const evalB = mission?.evaluations[1];
-  const timed =
-    evalA?.finishedMs !== undefined && evalB?.finishedMs !== undefined;
-  const firstSide: "a" | "b" | null = timed
-    ? (evalA!.finishedMs as number) <= (evalB!.finishedMs as number)
+  let firstSide: "a" | "b" | null = null;
+  if (mission?.firstFinisherAgentId !== undefined) {
+    firstSide =
+      mission.firstFinisherAgentId === evalA?.agentId
+        ? "a"
+        : mission.firstFinisherAgentId === evalB?.agentId
+          ? "b"
+          : null;
+  } else if (evalA?.finishedMs !== undefined && evalB?.finishedMs !== undefined) {
+    firstSide = evalA.finishedMs <= evalB.finishedMs ? "a" : "b";
+  }
+  // While running: who is ahead, and who has finished first so far.
+  const doneA = live.a?.doneMs;
+  const doneB = live.b?.doneMs;
+  const liveFirst: "a" | "b" | null =
+    doneA !== undefined && (doneB === undefined || doneA <= doneB)
       ? "a"
-      : "b"
-    : null;
+      : doneB !== undefined
+        ? "b"
+        : null;
+  const anyFinished = doneA !== undefined || doneB !== undefined;
+  const pctA = live.a?.pct ?? 0;
+  const pctB = live.b?.pct ?? 0;
+  const ahead: "a" | "b" | null =
+    running && !anyFinished && Math.abs(pctA - pctB) >= 4 ? (pctA > pctB ? "a" : "b") : null;
   const winnerSide: "a" | "b" | null = mission
     ? mission.winningAgentId === evalA?.agentId
       ? "a"
@@ -92,27 +133,26 @@ export function DuelOverlay(props: DuelOverlayProps) {
 
   const lane = (side: "a" | "b") => {
     const ev = side === "a" ? evalA : evalB;
+    const p = side === "a" ? live.a : live.b;
+    const pct = done ? 100 : Math.min(100, Math.max(0, p?.pct ?? 0));
+    const hasLive = p !== null;
     return (
       <div className={`lane lane--${side} ${done && winnerSide === side ? "lane--win" : ""}`}>
         <div className="lane-head">
           <span className="lane-tag">Builder {side.toUpperCase()}</span>
           <strong className="lane-name">{ev?.agentName ?? (side === "a" ? "Builder A" : "Builder B")}</strong>
         </div>
-        <div className={`lane-screen ${running ? "lane-screen--live" : ""}`}>
-          <PreviewArt kind={kind} variant={side} />
-          {running ? <span className="lane-scan" /> : null}
+        <div className={`lane-screen ${running && !hasLive ? "lane-screen--live" : ""}`}>
+          <PreviewArt
+            kind={kind}
+            variant={side}
+            style={hasLive || done ? { clipPath: `inset(0 0 ${100 - pct}% 0)` } : undefined}
+          />
+          {running && !hasLive ? <span className="lane-scan" /> : null}
         </div>
-        <ol className="lane-steps">
-          {STAGE_LABELS.map((label, i) => {
-            const state = done || activeStep > i ? "done" : activeStep === i ? "active" : "";
-            return (
-              <li key={label} className={`lane-step ${state ? `lane-step--${state}` : ""}`}>
-                <span />
-                <em>{label}</em>
-              </li>
-            );
-          })}
-        </ol>
+        <div className="lane-bar" aria-hidden="true">
+          <i style={{ width: `${hasLive || done ? pct : 0}%` }} />
+        </div>
         <div className="lane-foot">
           {done && ev ? (
             <>
@@ -120,13 +160,19 @@ export function DuelOverlay(props: DuelOverlayProps) {
               <span className="lane-badges">
                 {firstSide === side ? <span className="badge badge--fast">Finished first</span> : null}
                 {winnerSide === side ? <span className="badge badge--win">Best build</span> : null}
-                {ev.finishedMs !== undefined ? (
-                  <span className="lane-time">{clock(ev.finishedMs)}</span>
-                ) : null}
+                {ev.buildStatus === "failed" ? <span className="lane-time">Didn't finish, other build kept</span> : null}
+                {ev.finishedMs !== undefined ? <span className="lane-time">{clock(ev.finishedMs)}</span> : null}
               </span>
             </>
           ) : (
-            <span className="lane-building">{running ? "Building…" : "Waiting"}</span>
+            <>
+              <span className="lane-building">{running ? stageText(p) : "Waiting"}</span>
+              <span className="lane-badges">
+                {running && liveFirst === side ? <span className="badge badge--fast">Finished first</span> : null}
+                {ahead === side ? <span className="badge badge--ahead">Ahead</span> : null}
+                {hasLive ? <span className="lane-time">{Math.round(pct)}%</span> : null}
+              </span>
+            </>
           )}
         </div>
       </div>
@@ -157,7 +203,7 @@ export function DuelOverlay(props: DuelOverlayProps) {
       <div className="duel-overlay-body">
         <p className="duel-brief">“{prompt.length > 160 ? `${prompt.slice(0, 160)}…` : prompt}”</p>
         <p className="duel-same">
-          Both builders use the same model{mission?.modelEngine ? ` (${mission.modelEngine})` : ""}. Only
+          Both builders use the same model{live.model || mission?.modelEngine ? ` (${live.model || mission?.modelEngine})` : ""}. Only
           their prompts differ.
         </p>
 
@@ -191,7 +237,7 @@ export function DuelOverlay(props: DuelOverlayProps) {
                 <button
                   key={s}
                   type="button"
-                  disabled={!running || pick !== null}
+                  disabled={!running || pick !== null || anyFinished}
                   className={pick === s ? "preset-btn preset-btn--active" : "preset-btn"}
                   onClick={() => props.onPick(s)}
                 >
@@ -199,7 +245,8 @@ export function DuelOverlay(props: DuelOverlayProps) {
                 </button>
               ))}
               {pick ? <span className="metric-label">Locked in: Builder {pick.toUpperCase()}</span> : null}
-              {!running && !pick ? <span className="metric-label">Pick while the duel is running.</span> : null}
+              {running && !pick && !anyFinished ? <span className="metric-label">Picks close when the first builder finishes.</span> : null}
+              {!running && !pick ? <span className="metric-label">Picks are made while a duel is running.</span> : null}
             </div>
           )}
         </div>

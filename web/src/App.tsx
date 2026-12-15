@@ -32,7 +32,7 @@ import {
   truncateAddress,
   truncateBlobId,
 } from "./lib/arc";
-import { STARTER_TEMPLATES } from "./lib/starterTemplates";
+import { BUILDER_EXPECTATIONS, STARTER_TEMPLATES } from "./lib/starterTemplates";
 
 type PageRoute = "/" | "/studio" | "/lineage" | "/proof" | "/account";
 
@@ -98,6 +98,7 @@ interface CandidateEvaluation {
   score: number;
   /** ms from run start until this builder finished (optional, from backend) */
   finishedMs?: number;
+  buildStatus?: "finished" | "failed";
   axes?: QualityAxes;
   audit?: StaticAppAudit;
   eloAfter?: number;
@@ -142,6 +143,8 @@ interface MissionRecord {
     grandparentRoyaltyUsdc: number;
   };
   arcFundingTxHash?: string;
+  firstFinisherAgentId?: number;
+  totalMs?: number;
   createdAt: string;
 }
 
@@ -207,21 +210,74 @@ const INITIAL_AGENTS: AgentNode[] = [
 
 const APP_USE_CASES = STARTER_TEMPLATES;
 
-const USE_CASE_KIND: Record<string, string> = Object.fromEntries(
-  STARTER_TEMPLATES.map((t) => [t.id, t.kind])
-);
-
 const PREVIEW_BY_ID: Record<string, PreviewKind> = {
-  "focus-app": "timer",
-  "pricing-calc": "planner",
-  "runway-sim": "chart",
-  "kanban-board": "board",
-  "pitch-deck": "quiz",
-  "arcade-game": "game",
+  "habit-streaks": "habits",
+  "invoice-builder": "planner",
+  "trip-splitter": "chart",
+  "recipe-scaler": "quiz",
+  "sales-pipeline": "board",
+  "typing-trainer": "typing",
 };
 
-function previewKindFor(uc: { id: string; kind?: PreviewKind }, index: number): PreviewKind {
-  return uc.kind ?? PREVIEW_BY_ID[uc.id] ?? PREVIEW_KINDS[index % PREVIEW_KINDS.length];
+function previewKindFor(uc: { id: string }, index: number): PreviewKind {
+  return PREVIEW_BY_ID[uc.id] ?? PREVIEW_KINDS[index % PREVIEW_KINDS.length];
+}
+
+interface BuilderProgress {
+  stage: string;
+  pct: number;
+  name?: string;
+  round?: number;
+  doneMs?: number;
+}
+interface LiveProgress {
+  a: BuilderProgress | null;
+  b: BuilderProgress | null;
+  model?: string;
+}
+
+async function runMissionRequest(
+  body: unknown,
+  onEvent: (e: Record<string, unknown>) => void
+): Promise<{ ok: boolean; payload: Record<string, unknown> }> {
+  const res = await fetch(`${API_URL}/api/missions/run?stream=1`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    body: JSON.stringify(body),
+  });
+  const type = res.headers.get("content-type") ?? "";
+  if (!type.includes("text/event-stream") || !res.body) {
+    return { ok: res.ok, payload: (await res.json()) as Record<string, unknown> };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut = buffer.indexOf("\n\n");
+    while (cut !== -1) {
+      const chunk = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      cut = buffer.indexOf("\n\n");
+      let event = "message";
+      let data = "";
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue;
+      const parsed = JSON.parse(data) as Record<string, unknown>;
+      if (event === "progress") onEvent(parsed);
+      else if (event === "result") {
+        return { ok: true, payload: (parsed.body ?? {}) as Record<string, unknown> };
+      } else if (event === "error") {
+        return { ok: false, payload: parsed };
+      }
+    }
+  }
+  return { ok: false, payload: { error: "The connection closed before the duel finished. Try again." } };
 }
 
 interface LookupNetwork {
@@ -362,6 +418,7 @@ export function App() {
   const [duelKind, setDuelKind] = useState<PreviewKind>("planner");
   const [duelPick, setDuelPick] = useState<"a" | "b" | null>(null);
   const duelPickRef = useRef<"a" | "b" | null>(null);
+  const [live, setLive] = useState<LiveProgress>({ a: null, b: null });
   const [duelOutcome, setDuelOutcome] = useState<PredictionOutcome>(null);
   const [points, setPoints] = useState<number>(() => {
     try {
@@ -667,15 +724,18 @@ export function App() {
   const resolvePrediction = (m: MissionRecord) => {
     const pick = duelPickRef.current;
     if (!pick) return;
-    const a = m.evaluations[0]?.finishedMs;
-    const b = m.evaluations[1]?.finishedMs;
-    let outcome: PredictionOutcome = "void";
-    let delta = 0;
-    if (a !== undefined && b !== undefined && a !== b) {
-      const first = a < b ? "a" : "b";
-      outcome = first === pick ? "won" : "lost";
-      delta = outcome === "won" ? PREDICTION_STAKE : -PREDICTION_STAKE;
+    const idA = m.evaluations[0]?.agentId;
+    const idB = m.evaluations[1]?.agentId;
+    let first: "a" | "b" | null = null;
+    if (m.firstFinisherAgentId !== undefined) {
+      first = m.firstFinisherAgentId === idA ? "a" : m.firstFinisherAgentId === idB ? "b" : null;
+    } else {
+      const fa = m.evaluations[0]?.finishedMs;
+      const fb = m.evaluations[1]?.finishedMs;
+      if (fa !== undefined && fb !== undefined && fa !== fb) first = fa < fb ? "a" : "b";
     }
+    const outcome: PredictionOutcome = first === null ? "void" : first === pick ? "won" : "lost";
+    const delta = outcome === "won" ? PREDICTION_STAKE : outcome === "lost" ? -PREDICTION_STAKE : 0;
     setDuelOutcome(outcome);
     setPoints((prev) => {
       const next = Math.max(0, prev + delta);
@@ -719,6 +779,7 @@ export function App() {
     setDuelPick(null);
     duelPickRef.current = null;
     setDuelOutcome(null);
+    setLive({ a: null, b: null });
     setDuelKind(
       PREVIEW_BY_ID[selectedCategory] ?? PREVIEW_KINDS[selectedCategory.length % PREVIEW_KINDS.length]
     );
@@ -764,10 +825,8 @@ export function App() {
         .slice(0, 4)
         .map((s) => ({ id: s.id, name: s.name, content: s.content }));
 
-      const res = await fetch(`${API_URL}/api/missions/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const { ok, payload: raw } = await runMissionRequest(
+{
           parent: {
             id: parent.id,
             parentId: parent.parentId,
@@ -800,16 +859,36 @@ export function App() {
           arcFundingTxHash,
           byokApiKey: byokApiKey.trim() || undefined,
           byokModel: byokModel.trim() || undefined,
-        }),
-      });
-
-      const payload = (await res.json()) as {
+        },
+        (e) => {
+          if (e.type === "model") {
+            setLive((prev) => ({ ...prev, model: String(e.model ?? "") }));
+          } else if (e.type === "builder") {
+            const side = e.idx === 1 ? "b" : "a";
+            const stage = String(e.stage ?? "");
+            setLive((prev) => ({
+              ...prev,
+              [side]: {
+                stage,
+                pct: Math.max(Number(e.pct ?? 0), prev[side]?.pct ?? 0),
+                name: typeof e.name === "string" ? e.name : prev[side]?.name,
+                round: typeof e.round === "number" ? e.round : prev[side]?.round,
+                doneMs:
+                  stage === "done" || stage === "failed"
+                    ? Number(e.elapsedMs ?? 0)
+                    : prev[side]?.doneMs,
+              },
+            }));
+          }
+        }
+      );
+      const payload = raw as {
         spawnedChildren?: AgentNode[];
         mission?: MissionRecord;
         error?: string;
       };
 
-      if (!res.ok || !payload.mission || !Array.isArray(payload.spawnedChildren)) {
+      if (!ok || !payload.mission || !Array.isArray(payload.spawnedChildren)) {
         throw new Error(payload.error || "Mission execution failed.");
       }
 
@@ -1143,6 +1222,7 @@ export function App() {
     (sum, m) => sum + (m.actualCostUsdc ?? m.budgetUsdc),
     0
   );
+  const activeTemplate = APP_USE_CASES.find((t) => t.id === selectedCategory);
   const livingAgents = agents.filter((a) => a.alive).length;
   const prunedAgents = agents.filter((a) => !a.alive).length;
 
@@ -1293,16 +1373,29 @@ export function App() {
                       </span>
                       <strong className="usecase-title">{uc.title}</strong>
                       <span className="usecase-tagline">
-                        {USE_CASE_KIND[uc.id] ?? "Web app"}
+                        {uc.tagline}
                       </span>
                     </button>
                   ))}
                 </div>
-                <p className="limit-note">
-                  Right now Mitosis makes single-page web apps that run in the
-                  browser. Logins, databases, payments and multi-page products
-                  are not supported yet.
-                </p>
+                <div className="honest-grid">
+                  <div>
+                    <h3>{BUILDER_EXPECTATIONS.headline}</h3>
+                    <ul>
+                      {BUILDER_EXPECTATIONS.promises.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <h3>Honest limits</h3>
+                    <ul>
+                      {BUILDER_EXPECTATIONS.limits.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
               </div>
             </section>
 
@@ -1733,6 +1826,15 @@ export function App() {
                       )
                     )}
                   </div>
+
+                  {missionMode === "app" && activeTemplate ? (
+                    <div className="template-info">
+                      <p>{activeTemplate.whatYouSee}</p>
+                      <p className="template-limit">
+                        <strong>Honest limit:</strong> {activeTemplate.honestLimit}
+                      </p>
+                    </div>
+                  ) : null}
 
                   <div className="form-footer">
                     <button
@@ -2578,6 +2680,7 @@ export function App() {
           points={points}
           pick={duelPick}
           outcome={duelOutcome}
+          live={live}
           onPick={(side) => {
             setDuelPick(side);
             duelPickRef.current = side;

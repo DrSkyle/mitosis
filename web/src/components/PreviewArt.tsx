@@ -3,7 +3,15 @@
  * can drag, a timer you can start, a quiz you can answer) so the gallery has
  * something real to look at. Pure SVG, colours come from CSS variables.
  */
-export type PreviewKind = "board" | "chart" | "timer" | "quiz" | "planner" | "game";
+export type PreviewKind =
+  | "board"
+  | "chart"
+  | "timer"
+  | "quiz"
+  | "planner"
+  | "game"
+  | "habits"
+  | "typing";
 
 export const PREVIEW_KINDS: PreviewKind[] = [
   "timer",
@@ -12,6 +20,8 @@ export const PREVIEW_KINDS: PreviewKind[] = [
   "quiz",
   "planner",
   "game",
+  "habits",
+  "typing",
 ];
 
 const INK = "#222220";
@@ -21,14 +31,16 @@ interface PreviewArtProps {
   kind: PreviewKind;
   variant?: "a" | "b";
   className?: string;
+  style?: React.CSSProperties;
 }
 
-export function PreviewArt({ kind, variant = "a", className }: PreviewArtProps) {
+export function PreviewArt({ kind, variant = "a", className, style }: PreviewArtProps) {
   const c1 = variant === "a" ? "var(--color-a)" : "var(--color-b)";
   const c2 = variant === "a" ? "#9bb39a" : "#e0b595";
   return (
     <svg
       className={`preview-art ${className ?? ""}`}
+      style={style}
       viewBox="0 0 320 210"
       role="img"
       aria-hidden="true"
@@ -45,6 +57,8 @@ export function PreviewArt({ kind, variant = "a", className }: PreviewArtProps) 
       {kind === "quiz" ? <Quiz c1={c1} c2={c2} /> : null}
       {kind === "planner" ? <Planner c1={c1} c2={c2} variant={variant} /> : null}
       {kind === "game" ? <Game c1={c1} c2={c2} /> : null}
+      {kind === "habits" ? <Habits c1={c1} c2={c2} /> : null}
+      {kind === "typing" ? <Typing c1={c1} c2={c2} /> : null}
     </svg>
   );
 }
@@ -216,6 +230,61 @@ function Game({ c1, c2 }: P) {
       <rect x="128" y="190" width="70" height="8" rx="4" fill="#f1eee6" />
       <text x="14" y="206" fontSize="10" fill="#f1eee6" opacity="0.7">x3 combo</text>
       <text x="262" y="206" fontSize="10" fill="#f1eee6" opacity="0.7">2480</text>
+    </g>
+  );
+}
+
+function Habits({ c1, c2 }: P) {
+  const rows = [
+    [1, 1, 1, 1, 0, 1, 1],
+    [1, 0, 1, 1, 1, 0, 0],
+    [1, 1, 0, 1, 1, 1, 1],
+  ];
+  return (
+    <g>
+      <rect x="14" y="32" width="80" height="9" rx="4" fill={INK} />
+      {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+        <text key={i} x={118 + i * 26} y="58" fontSize="9" fill={INK} opacity="0.5" textAnchor="middle">
+          {d}
+        </text>
+      ))}
+      {rows.map((row, r) => (
+        <g key={r}>
+          <rect x="14" y={66 + r * 34} width="64" height="6" rx="3" fill={INK} opacity="0.6" />
+          <rect x="14" y={77 + r * 34} width="30" height="14" rx="7" fill={c2} opacity="0.7" />
+          {row.map((on, i) => (
+            <circle key={i} cx={118 + i * 26} cy={78 + r * 34} r="9" fill={on ? c1 : "#f1eee6"} stroke={on ? c1 : "#e0dcd0"} />
+          ))}
+        </g>
+      ))}
+      <rect x="14" y="172" width="292" height="28" rx="8" fill="#f6f4ee" />
+      {[10, 18, 14, 22, 20, 12, 16].map((h, i) => (
+        <rect key={i} x={26 + i * 40} y={196 - h} width="18" height={h} rx="3" fill={i % 2 ? c2 : c1} />
+      ))}
+    </g>
+  );
+}
+
+function Typing({ c1, c2 }: P) {
+  return (
+    <g>
+      <rect x="14" y="32" width="70" height="9" rx="4" fill={INK} />
+      <rect x="236" y="30" width="70" height="14" rx="7" fill={c2} opacity="0.6" />
+      <rect x="14" y="54" width="292" height="62" rx="9" fill="#f6f4ee" />
+      <text x="26" y="80" fontSize="13" fill={c1} fontWeight="600">the quick brown fox jum</text>
+      <text x="26" y="100" fontSize="13" fill={INK} opacity="0.35">ps over the lazy dog and</text>
+      <rect x="198" y="84" width="2" height="16" fill={INK} />
+      {[["WPM", "64"], ["Accuracy", "97%"], ["Best", "71"]].map(([k, v], i) => (
+        <g key={k}>
+          <rect x={14 + i * 100} y="126" width="92" height="30" rx="8" fill="#fff" stroke="#e0dcd0" />
+          <text x={22 + i * 100} y="138" fontSize="8" fill={INK} opacity="0.5">{k}</text>
+          <text x={22 + i * 100} y="151" fontSize="13" fontWeight="600" fill={INK}>{v}</text>
+        </g>
+      ))}
+      <path d="M14 196 L60 186 L106 190 L152 176 L198 180 L244 166 L306 160" fill="none" stroke={c1} strokeWidth="2.5" strokeLinejoin="round" />
+      {[[60, 186], [152, 176], [244, 166], [306, 160]].map(([x, y]) => (
+        <circle key={x} cx={x} cy={y} r="3.5" fill={c1} />
+      ))}
     </g>
   );
 }

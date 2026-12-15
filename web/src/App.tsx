@@ -10,7 +10,7 @@ import {
 import { publishApp } from "./lib/share";
 import { MyApps, type LibraryApp } from "./components/MyApps";
 import { useEffect, useRef, useState } from "react";
-import { createPublicClient, formatEther, http, isAddress, type Address } from "viem";
+import { createPublicClient, formatEther, http, isAddress, zeroAddress, type Address } from "viem";
 import { base, mainnet } from "viem/chains";
 import {
   AppPreviewArena,
@@ -38,6 +38,8 @@ import {
   arcTestnet,
   connectArcWallet,
   escrowAddress,
+  escrowBountyPrize,
+  payBountyWinner,
   fundMissionOnArc,
   hasConfiguredEscrow,
   truncateAddress,
@@ -398,6 +400,10 @@ export function App() {
     bountyIdFromPath(window.location.pathname)
   );
   const [bountyError, setBountyError] = useState("");
+  const [postBusy, setPostBusy] = useState(false);
+  const [postError, setPostError] = useState("");
+  const [payBusy, setPayBusy] = useState(false);
+  const [payError, setPayError] = useState("");
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [missionMode, setMissionMode] = useState<"app" | "text">("app");
@@ -1025,17 +1031,69 @@ export function App() {
     window.scrollTo({ top: 0 });
   };
 
-  const postBounty = (input: { title: string; brief: string; prizeUsdc: number }) => {
+  const postBounty = async (input: {
+    title: string;
+    brief: string;
+    prizeUsdc: number;
+    escrow?: boolean;
+  }): Promise<boolean> => {
+    setPostError("");
+    const id = newBountyId();
+    let escrow: Bounty["escrow"];
+    if (input.escrow && walletAddress) {
+      setPostBusy(true);
+      try {
+        const held = await escrowBountyPrize(walletAddress, input.prizeUsdc, `mitosis_bounty_${id}`);
+        escrow = { missionId: held.missionId, txHash: held.txHash, state: "held" };
+      } catch (err) {
+        setPostBusy(false);
+        setPostError(
+          err instanceof Error ? err.message.split("\n")[0].slice(0, 200) : "The escrow transaction did not go through."
+        );
+        return false;
+      }
+      setPostBusy(false);
+    }
     const b: Bounty = {
-      id: newBountyId(),
-      ...input,
+      id,
+      title: input.title,
+      brief: input.brief,
+      prizeUsdc: input.prizeUsdc,
       poster: walletAddress ? truncateAddress(walletAddress) : "a visitor",
+      posterWallet: walletAddress ?? undefined,
+      escrow,
       status: "open",
       createdAt: new Date().toISOString(),
     };
     setBounties((prev) => [b, ...prev]);
     void pushSharedBounty(b);
     openBounty(b.id);
+    return true;
+  };
+
+  const payBounty = async (id: string) => {
+    const b = bounties.find((x) => x.id === id);
+    if (!b?.escrow || !b.result || !walletAddress || b.escrow.state !== "held") return;
+    setPayError("");
+    setPayBusy(true);
+    try {
+      const owner = isAddress(b.result.ownerWallet ?? "") ? (b.result.ownerWallet as Address) : walletAddress;
+      const payTx = await payBountyWinner(
+        walletAddress,
+        b.escrow.missionId,
+        owner,
+        b.result.builder,
+        b.result.dnaRef || `bounty_${b.id}`,
+        b.result.deliverableRef || b.result.shareUrl || `bounty_${b.id}_result`
+      );
+      const done: Bounty = { ...b, escrow: { ...b.escrow, state: "paid", payTxHash: payTx, paidTo: owner } };
+      updateBounty(id, done);
+      void pushSharedBounty(done);
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message.split("\n")[0].slice(0, 200) : "The payout did not go through.");
+    } finally {
+      setPayBusy(false);
+    }
   };
 
   const runBounty = async (id: string) => {
@@ -1056,14 +1114,16 @@ export function App() {
       setBountyError("The competition did not produce a result, so the bounty is still open. Try again.");
       return;
     }
-    // Pay the prize as test credit to the winning builder's ledger. Not a real transfer.
-    setAgents((prev) =>
-      prev.map((a) =>
-        a.id === m.winningAgentId
-          ? { ...a, totalEarnedUsdc: Number((a.totalEarnedUsdc + b.prizeUsdc).toFixed(6)) }
-          : a
-      )
-    );
+    if (!b.escrow) {
+      // No wallet escrow: credit the winning builder's ledger. Not a real transfer.
+      setAgents((prev) =>
+        prev.map((a) =>
+          a.id === m.winningAgentId
+            ? { ...a, totalEarnedUsdc: Number((a.totalEarnedUsdc + b.prizeUsdc).toFixed(6)) }
+            : a
+        )
+      );
+    }
     let shareUrl: string | undefined;
     try {
       shareUrl = await publishApp(html);
@@ -1074,7 +1134,16 @@ export function App() {
       ...b,
       status: "awarded",
       awardedAt: new Date().toISOString(),
-      result: { html, score: win.score, builder: win.agentName, missionId: m.id, shareUrl },
+      result: {
+        html,
+        score: win.score,
+        builder: win.agentName,
+        ownerWallet: isAddress(m.sponsorWallet ?? "") && m.sponsorWallet !== zeroAddress ? m.sponsorWallet : undefined,
+        missionId: m.id,
+        shareUrl,
+        dnaRef: m.missionBlob?.blobId,
+        deliverableRef: m.deliverableBlob?.blobId,
+      },
     };
     updateBounty(id, done);
     void pushSharedBounty(done);
@@ -2513,12 +2582,16 @@ export function App() {
               busy={running}
               error={bountyError}
               onRun={(id) => void runBounty(id)}
+              walletAddress={walletAddress}
+              payBusy={payBusy}
+              payError={payError}
+              onPay={(id) => void payBounty(id)}
               onBack={() => openBounty(null)}
               onDownload={handleDownloadHtml}
               onRemix={(b) => {
                 setBountyError("");
                 openBounty(null);
-                postBounty({
+                void postBounty({
                   title: `${b.title} (follow-up)`,
                   brief: `${b.brief}\n\nImprove on the previous winner: make it clearer and fix anything that felt rough.`,
                   prizeUsdc: b.prizeUsdc,
@@ -2529,6 +2602,9 @@ export function App() {
             <BountyBoard
               bounties={bounties}
               shared={boardShared}
+              walletConnected={Boolean(walletAddress)}
+              postBusy={postBusy}
+              postError={postError}
               onOpen={(id) => openBounty(id)}
               onPost={postBounty}
             />

@@ -8,13 +8,18 @@ const STATUS_LABEL: Record<Bounty["status"], string> = {
   awarded: "Awarded",
 };
 
-function Prize({ v }: { v: number }) {
+function Prize({ v, escrow }: { v: number; escrow?: Bounty["escrow"] }) {
   return (
     <span className="bounty-prize">
-      <strong>{v.toFixed(2)}</strong> USDC <span className="bounty-testnet">test credit</span>
+      <strong>{v.toFixed(2)}</strong> USDC{" "}
+      <span className="bounty-testnet">
+        {escrow ? (escrow.state === "paid" ? "paid on Arc testnet" : "held on Arc testnet") : "test credit"}
+      </span>
     </span>
   );
 }
+
+const EXPLORER = "https://explorer.testnet.arc.io/tx/";
 
 function Status({ s }: { s: Bounty["status"] }) {
   return <span className={`bounty-status bounty-status--${s}`}>{STATUS_LABEL[s]}</span>;
@@ -31,14 +36,21 @@ function Frame({ html, title }: { html: string; title: string }) {
 export function BountyBoard({
   bounties,
   shared,
+  walletConnected,
+  postBusy,
+  postError,
   onOpen,
   onPost,
 }: {
   bounties: Bounty[];
   shared: boolean;
+  walletConnected: boolean;
+  postBusy: boolean;
+  postError: string;
   onOpen: (id: string) => void;
-  onPost: (b: { title: string; brief: string; prizeUsdc: number }) => void;
+  onPost: (b: { title: string; brief: string; prizeUsdc: number; escrow: boolean }) => Promise<boolean>;
 }) {
+  const [escrow, setEscrow] = useState(true);
   const [filter, setFilter] = useState<"all" | Bounty["status"]>("all");
   const [posting, setPosting] = useState(false);
   const [title, setTitle] = useState("");
@@ -72,11 +84,14 @@ export function BountyBoard({
           className="bounty-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!canPost) return;
-            onPost({ title: title.trim(), brief: brief.trim(), prizeUsdc: prize });
-            setTitle("");
-            setBrief("");
-            setPosting(false);
+            if (!canPost || postBusy) return;
+            void onPost({ title: title.trim(), brief: brief.trim(), prizeUsdc: prize, escrow: walletConnected && escrow }).then((ok) => {
+              if (ok) {
+                setTitle("");
+                setBrief("");
+                setPosting(false);
+              }
+            });
           }}
         >
           <label>
@@ -105,9 +120,21 @@ export function BountyBoard({
               </button>
             ))}
           </div>
-          <button type="submit" className="btn btn-primary" disabled={!canPost}>
-            Post bounty
+          {walletConnected ? (
+            <label className="bounty-check">
+              <input type="checkbox" checked={escrow} onChange={(e) => setEscrow(e.target.checked)} />
+              <span>
+                Lock the prize in the Arc testnet escrow. Your wallet signs one transaction with testnet USDC.
+                Untick to use test credit instead.
+              </span>
+            </label>
+          ) : (
+            <span className="share-msg">Connect a wallet to lock the prize in the Arc testnet escrow. Without one it is test credit.</span>
+          )}
+          <button type="submit" className="btn btn-primary" disabled={!canPost || postBusy}>
+            {postBusy ? "Waiting for your wallet…" : "Post bounty"}
           </button>
+          {postError ? <span className="share-msg share-msg--err" role="alert">{postError}</span> : null}
           {!canPost ? <span className="share-msg">Give it a name and at least a sentence of detail.</span> : null}
         </form>
       ) : null}
@@ -136,7 +163,7 @@ export function BountyBoard({
               {b.result ? <Frame html={b.result.html} title={b.title} /> : null}
               <div className="bounty-card-top">
                 <Status s={b.status} />
-                <Prize v={b.prizeUsdc} />
+                <Prize v={b.prizeUsdc} escrow={b.escrow} />
               </div>
               <h3 className="myapp-title">{b.title}</h3>
               {!b.result ? <p className="bounty-brief-short">{b.brief}</p> : null}
@@ -166,7 +193,15 @@ export function BountyDetail({
   onBack,
   onDownload,
   onRemix,
+  walletAddress,
+  payBusy,
+  payError,
+  onPay,
 }: {
+  walletAddress: string | null;
+  payBusy: boolean;
+  payError: string;
+  onPay: (id: string) => void;
   bounty: Bounty | null;
   busy: boolean;
   error: string;
@@ -199,7 +234,7 @@ export function BountyDetail({
           <Status s={bounty.status} />
           <h1 className="section-heading">{bounty.title}</h1>
         </div>
-        <Prize v={bounty.prizeUsdc} />
+        <Prize v={bounty.prizeUsdc} escrow={bounty.escrow} />
       </div>
 
       <ol className="bounty-steps" aria-label="Progress">
@@ -234,9 +269,28 @@ export function BountyDetail({
               <h2 className="bounty-sub">Winning result</h2>
               <Frame html={r.html} title={bounty.title} />
               <p className="bounty-note">
-                Won by <strong>{r.builder}</strong> with {r.score}/100. {bounty.prizeUsdc.toFixed(2)} USDC test credit
-                paid to the builder's owner.
+                Won by <strong>{r.builder}</strong> with {r.score}/100.{" "}
+                {bounty.escrow
+                  ? bounty.escrow.state === "paid"
+                    ? "The prize was paid out of escrow to the builder's owner."
+                    : "The prize is still held in escrow."
+                  : `${bounty.prizeUsdc.toFixed(2)} USDC test credit paid to the builder's owner.`}
               </p>
+              {bounty.escrow ? (
+                <div className="bounty-escrow">
+                  <a className="share-link mono" href={`${EXPLORER}${bounty.escrow.txHash}`} target="_blank" rel="noopener noreferrer">Escrow transaction</a>
+                  {bounty.escrow.payTxHash ? (
+                    <a className="share-link mono" href={`${EXPLORER}${bounty.escrow.payTxHash}`} target="_blank" rel="noopener noreferrer">Payout transaction</a>
+                  ) : bounty.posterWallet && walletAddress && bounty.posterWallet.toLowerCase() === walletAddress.toLowerCase() ? (
+                    <button type="button" className="btn btn-primary" disabled={payBusy} onClick={() => onPay(bounty.id)}>
+                      {payBusy ? "Waiting for your wallet…" : "Pay the winner"}
+                    </button>
+                  ) : (
+                    <span className="share-msg">Waiting for the poster to release the prize.</span>
+                  )}
+                  {payError ? <span className="share-msg share-msg--err" role="alert">{payError}</span> : null}
+                </div>
+              ) : null}
               <div className="myapp-actions">
                 <button type="button" className="preset-btn" onClick={() => {
                   const u = URL.createObjectURL(new Blob([r.html], { type: "text/html" }));

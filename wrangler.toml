@@ -39,9 +39,8 @@ LLM_MODEL = "gemma-4-31b-it"
 [previews.ai]
 binding = "AI"
 
-# Optional: make the bounty board shared between visitors. Create a namespace with
-#   wrangler kv namespace create BOUNTIES
-# then uncomment and paste its id. Without it each browser keeps its own board.
-# [[kv_namespaces]]
-# binding = "BOUNTIES"
-# id = "<namespace id>"
+# Shared bounty board storage. No id on purpose: wrangler provisions the namespace
+# on first deploy (automatic resource provisioning). If your wrangler is too old,
+# run `wrangler kv namespace create BOUNTIES` and add `id = "<namespace id>"`.
+[[kv_namespaces]]
+binding = "BOUNTIES"

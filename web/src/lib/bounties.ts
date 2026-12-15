@@ -4,8 +4,22 @@ export interface BountyResult {
   html: string;
   score: number;
   builder: string;
+  /** Wallet that owns the winning builder (gets the prize). */
+  ownerWallet?: string;
   missionId: number;
   shareUrl?: string;
+  /** Walrus ids recorded on-chain when the prize is paid. */
+  dnaRef?: string;
+  deliverableRef?: string;
+}
+
+export interface BountyEscrow {
+  /** Mission id on the Arc testnet MitosisEscrow contract. */
+  missionId: number;
+  txHash: string;
+  state: "held" | "paid";
+  payTxHash?: string;
+  paidTo?: string;
 }
 
 export interface Bounty {
@@ -15,6 +29,9 @@ export interface Bounty {
   /** Test credit in USDC. Not real money. */
   prizeUsdc: number;
   poster: string;
+  posterWallet?: string;
+  /** Present when the prize really is locked in the Arc testnet escrow. */
+  escrow?: BountyEscrow;
   status: BountyStatus;
   createdAt: string;
   awardedAt?: string;

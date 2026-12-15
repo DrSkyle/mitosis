@@ -2515,7 +2515,28 @@ function cleanBounty(raw: unknown, existing?: Record<string, unknown> | null): R
     status: "open",
     createdAt: typeof b.createdAt === "string" ? b.createdAt : new Date().toISOString(),
   };
-  if (existing && existing.status === "awarded") return existing; // awarded is final
+  const HEX = /^0x[0-9a-fA-F]{1,130}$/;
+  const ADDR = /^0x[0-9a-fA-F]{40}$/;
+  if (typeof b.posterWallet === "string" && ADDR.test(b.posterWallet)) out.posterWallet = b.posterWallet;
+  const e = b.escrow as Record<string, unknown> | undefined;
+  if (e && Number.isInteger(e.missionId) && typeof e.txHash === "string" && HEX.test(e.txHash)) {
+    out.escrow = {
+      missionId: e.missionId,
+      txHash: e.txHash,
+      state: e.state === "paid" && typeof e.payTxHash === "string" && HEX.test(e.payTxHash) ? "paid" : "held",
+      payTxHash: typeof e.payTxHash === "string" && HEX.test(e.payTxHash) ? e.payTxHash : undefined,
+      paidTo: typeof e.paidTo === "string" && ADDR.test(e.paidTo) ? e.paidTo : undefined,
+    };
+  }
+  if (existing && existing.status === "awarded") {
+    // Awarded is final. The only later change allowed is the escrow moving from held to paid.
+    const ex = existing.escrow as Record<string, unknown> | undefined;
+    const ne = out.escrow as Record<string, unknown> | undefined;
+    if (ex && ne && ex.state === "held" && ne.state === "paid" && ex.missionId === ne.missionId) {
+      return { ...existing, escrow: { ...ex, state: "paid", payTxHash: ne.payTxHash, paidTo: ne.paidTo } };
+    }
+    return existing;
+  }
   const r = b.result as Record<string, unknown> | undefined;
   if (b.status === "awarded" && r && typeof r.html === "string" && r.html.length < SHARE_MAX_BYTES) {
     out.status = "awarded";
@@ -2524,6 +2545,9 @@ function cleanBounty(raw: unknown, existing?: Record<string, unknown> | null): R
       html: r.html,
       score: Math.max(0, Math.min(100, Number(r.score) || 0)),
       builder: typeof r.builder === "string" ? r.builder.slice(0, 60) : "Builder",
+      ownerWallet: typeof r.ownerWallet === "string" && ADDR.test(r.ownerWallet) ? r.ownerWallet : undefined,
+      dnaRef: typeof r.dnaRef === "string" ? r.dnaRef.slice(0, 80) : undefined,
+      deliverableRef: typeof r.deliverableRef === "string" ? r.deliverableRef.slice(0, 80) : undefined,
       missionId: Number(r.missionId) || 0,
       shareUrl: typeof r.shareUrl === "string" && r.shareUrl.startsWith("https://") ? r.shareUrl : undefined,
     };

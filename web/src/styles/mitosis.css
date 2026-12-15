@@ -715,3 +715,6 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .bounty-brief { font-size: var(--text-md); line-height: 1.6; white-space: pre-wrap; }
 @media (max-width: 800px) { .bounty-detail-grid { grid-template-columns: 1fr; } }
 .bounty-page > .preset-btn { justify-self: start; }
+.bounty-check { display: flex; gap: 10px; align-items: flex-start; font-size: var(--text-sm); color: var(--color-muted); }
+.bounty-check input { margin-top: 3px; accent-color: var(--color-a); }
+.bounty-escrow { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }

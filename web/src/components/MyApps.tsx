@@ -1,4 +1,5 @@
 import { ShareButton } from "./ShareButton";
+import { downloadProjectZip, isProject, splitProject } from "../lib/project";
 
 export interface LibraryApp {
   id: number;
@@ -47,6 +48,11 @@ export function MyApps({
                 />
               </div>
               <h3 className="myapp-title">{a.title}</h3>
+              {isProject(a.html) ? (
+                <button type="button" className="file-chip" style={{ alignSelf: "flex-start", border: 0, cursor: "pointer" }} onClick={() => downloadProjectZip(a.html, `mitosis-app-${a.id}`)}>
+                  {splitProject(a.html).length} files · download .zip
+                </button>
+              ) : null}
               <div className="myapp-actions">
                 <button type="button" className="preset-btn" onClick={() => openHtml(a.html)}>Open</button>
                 <ShareButton html={a.html} />

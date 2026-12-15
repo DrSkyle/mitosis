@@ -8,6 +8,7 @@ import {
   type Bounty,
 } from "./lib/bounties";
 import { publishApp } from "./lib/share";
+import { isProject } from "./lib/project";
 import { MyApps, type LibraryApp } from "./components/MyApps";
 import { useEffect, useRef, useState } from "react";
 import { createPublicClient, formatEther, http, isAddress, zeroAddress, type Address } from "viem";
@@ -400,6 +401,7 @@ export function App() {
     bountyIdFromPath(window.location.pathname)
   );
   const [bountyError, setBountyError] = useState("");
+  const [appFormat, setAppFormat] = useState<"page" | "project">("page");
   const [moreIdeas, setMoreIdeas] = useState(false);
   const [postBusy, setPostBusy] = useState(false);
   const [postError, setPostError] = useState("");
@@ -817,6 +819,7 @@ export function App() {
     overrideExecutionMode?: "mutate" | "direct";
     previousAppCode?: string;
     gepaDiagnostics?: string;
+    overrideFormat?: "page" | "project";
   }) => {
     if (activeJobs.length >= 2) {
       setRunError("2 missions are already running in parallel. Wait for one to finish.");
@@ -908,6 +911,14 @@ export function App() {
           nextMissionId: reservedMissionId,
           prompt: targetPrompt,
           mode: targetMode,
+          format:
+            targetMode !== "app"
+              ? undefined
+              : options?.previousAppCode
+                ? isProject(options.previousAppCode)
+                  ? "project"
+                  : "page"
+                : (options?.overrideFormat ?? appFormat),
           executionMode: targetExecMode,
           squad: selectedSquad,
           activeSkills: activeSkillsPayload,
@@ -1037,6 +1048,7 @@ export function App() {
     brief: string;
     prizeUsdc: number;
     escrow?: boolean;
+    format?: "page" | "project";
   }): Promise<boolean> => {
     setPostError("");
     const id = newBountyId();
@@ -1063,6 +1075,7 @@ export function App() {
       poster: walletAddress ? truncateAddress(walletAddress) : "a visitor",
       posterWallet: walletAddress ?? undefined,
       escrow,
+      format: input.format,
       status: "open",
       createdAt: new Date().toISOString(),
     };
@@ -1107,6 +1120,7 @@ export function App() {
       overridePrompt: `${b.title}. ${b.brief}`,
       overrideMode: "app",
       overrideExecutionMode: "mutate",
+      overrideFormat: b.format ?? "page",
     });
     const win = m?.evaluations.find((e) => e.agentId === m.winningAgentId);
     const html = win?.fullOutput || m?.deliverableMarkdown || "";
@@ -1892,6 +1906,17 @@ export function App() {
                       required
                     />
                   </div>
+
+                  {missionMode === "app" ? (
+                    <div className="format-toggle" role="group" aria-label="App type">
+                      <button type="button" className={appFormat === "page" ? "preset-btn preset-btn--active" : "preset-btn"} onClick={() => setAppFormat("page")}>
+                        Single page
+                      </button>
+                      <button type="button" className={appFormat === "project" ? "preset-btn preset-btn--active" : "preset-btn"} onClick={() => setAppFormat("project")}>
+                        Web app, several files
+                      </button>
+                    </div>
+                  ) : null}
 
                   <div className="preset-row" aria-label="Example challenges">
                     {(missionMode === "app" ? APP_USE_CASES : USE_CASES).map(

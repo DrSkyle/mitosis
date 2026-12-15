@@ -732,3 +732,7 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .footer-inner { flex-wrap: wrap; gap: var(--space-md); }
 .footer-net { color: var(--color-dim); }
 .hero-duel-note { color: var(--color-muted); }
+.format-toggle { display: flex; gap: 8px; flex-wrap: wrap; margin: var(--space-sm) 0; }
+.file-list { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--space-sm); }
+.file-chip { font-family: var(--font-mono); font-size: var(--text-xs); padding: 3px 10px; border-radius: 999px; background: var(--color-panel-2); color: var(--color-muted); }
+.file-chip--on { background: var(--color-a-dim); color: var(--color-a-text); }

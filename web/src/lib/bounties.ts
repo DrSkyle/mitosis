@@ -30,6 +30,8 @@ export interface Bounty {
   prizeUsdc: number;
   poster: string;
   posterWallet?: string;
+  /** "project" asks builders for a multi-file web app. */
+  format?: "page" | "project";
   /** Present when the prize really is locked in the Arc testnet escrow. */
   escrow?: BountyEscrow;
   status: BountyStatus;

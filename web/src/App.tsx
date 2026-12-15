@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import type { Address } from "viem";
+import { createPublicClient, formatEther, http, isAddress, type Address } from "viem";
+import { base, mainnet } from "viem/chains";
 import {
   AppPreviewArena,
   type DynamicRubricItem,
   type StaticAppAudit,
 } from "./components/AppPreviewArena";
 import { DuelStage } from "./components/DuelStage";
+import {
+  DuelOverlay,
+  PREDICTION_STAKE,
+  type PredictionOutcome,
+} from "./components/DuelOverlay";
+import { PREVIEW_KINDS, PreviewArt, type PreviewKind } from "./components/PreviewArt";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -88,6 +95,8 @@ interface CandidateEvaluation {
   operator?: string;
   mutationDiff?: string;
   score: number;
+  /** ms from run start until this builder finished (optional, from backend) */
+  finishedMs?: number;
   axes?: QualityAxes;
   audit?: StaticAppAudit;
   eloAfter?: number;
@@ -255,6 +264,33 @@ const USE_CASE_KIND: Record<string, string> = {
   "arcade-game": "Game",
 };
 
+const PREVIEW_BY_ID: Record<string, PreviewKind> = {
+  "focus-app": "timer",
+  "pricing-calc": "planner",
+  "runway-sim": "chart",
+  "kanban-board": "board",
+  "pitch-deck": "quiz",
+  "arcade-game": "game",
+};
+
+function previewKindFor(uc: { id: string; kind?: PreviewKind }, index: number): PreviewKind {
+  return uc.kind ?? PREVIEW_BY_ID[uc.id] ?? PREVIEW_KINDS[index % PREVIEW_KINDS.length];
+}
+
+interface LookupNetwork {
+  id: string;
+  label: string;
+  note: string;
+  explorer: string;
+  chain: "arc" | "mainnet" | "base";
+}
+const LOOKUP_NETWORKS: LookupNetwork[] = [
+  { id: "arc", label: "Arc Testnet", note: "Where Mitosis runs today", explorer: "https://explorer.testnet.arc.io/address/", chain: "arc" },
+  { id: "eth", label: "Ethereum", note: "Balance only", explorer: "https://etherscan.io/address/", chain: "mainnet" },
+  { id: "base", label: "Base", note: "Balance only", explorer: "https://basescan.org/address/", chain: "base" },
+];
+const PRED_KEY = "mitosis_predictions_v1";
+
 const USE_CASES = [
   {
     id: "travel",
@@ -364,6 +400,31 @@ export function App() {
   const [walletBalance, setWalletBalance] = useState<string>("");
   const [walletError, setWalletError] = useState<string>("");
   const [copiedAddr, setCopiedAddr] = useState(false);
+  const [lookupInput, setLookupInput] = useState("");
+  const [lookupNet, setLookupNet] = useState("arc");
+  const [lookupError, setLookupError] = useState("");
+  const [lookupResult, setLookupResult] = useState<{
+    address: Address;
+    net: LookupNetwork;
+    balance: string | null;
+  } | null>(null);
+  const [duelView, setDuelView] = useState<"closed" | "full" | "min">("closed");
+  const [duelStartedAt, setDuelStartedAt] = useState(0);
+  const [duelPrompt, setDuelPrompt] = useState("");
+  const [duelMissionId, setDuelMissionId] = useState<number | null>(null);
+  const [duelKind, setDuelKind] = useState<PreviewKind>("planner");
+  const [duelPick, setDuelPick] = useState<"a" | "b" | null>(null);
+  const duelPickRef = useRef<"a" | "b" | null>(null);
+  const [duelOutcome, setDuelOutcome] = useState<PredictionOutcome>(null);
+  const [points, setPoints] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem(PRED_KEY);
+      return raw ? Number((JSON.parse(raw) as { points?: number }).points ?? 100) : 100;
+    } catch {
+      return 100;
+    }
+  });
+
 
   const [activeJobs, setActiveJobs] = useState<
     Array<{ id: string; prompt: string; mode: "app" | "text"; startedAt: number }>
@@ -605,6 +666,48 @@ export function App() {
     }
   };
 
+  const runLookup = async (rawAddress: string, netId: string) => {
+    const value = rawAddress.trim();
+    setLookupError("");
+    if (!isAddress(value)) {
+      setLookupResult(null);
+      setLookupError("That doesn't look like an address. It should start with 0x and have 40 more characters.");
+      return;
+    }
+    const net = LOOKUP_NETWORKS.find((n) => n.id === netId) ?? LOOKUP_NETWORKS[0];
+    setLookupResult({ address: value, net, balance: null });
+    window.history.replaceState({}, "", `/account?address=${value}&net=${net.id}`);
+    try {
+      const client =
+        net.chain === "arc"
+          ? arcPublicClient
+          : createPublicClient({
+              chain: net.chain === "base" ? base : mainnet,
+              transport: http(),
+            });
+      const raw = await client.getBalance({ address: value });
+      setLookupResult({
+        address: value,
+        net,
+        balance: Number(formatEther(raw)).toFixed(4),
+      });
+    } catch {
+      setLookupResult({ address: value, net, balance: "unavailable" });
+    }
+  };
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const a = q.get("address");
+    if (a && window.location.pathname === "/account") {
+      setLookupInput(a);
+      const net = q.get("net") ?? "arc";
+      setLookupNet(net);
+      void runLookup(a, net);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const launchUseCase = (
     useCase: { id: string; prompt: string; mode?: "app" | "text" }
   ) => {
@@ -612,6 +715,30 @@ export function App() {
     setSelectedCategory(useCase.id);
     setPrompt(useCase.prompt);
     navigate("/studio");
+  };
+
+  const resolvePrediction = (m: MissionRecord) => {
+    const pick = duelPickRef.current;
+    if (!pick) return;
+    const a = m.evaluations[0]?.finishedMs;
+    const b = m.evaluations[1]?.finishedMs;
+    let outcome: PredictionOutcome = "void";
+    let delta = 0;
+    if (a !== undefined && b !== undefined && a !== b) {
+      const first = a < b ? "a" : "b";
+      outcome = first === pick ? "won" : "lost";
+      delta = outcome === "won" ? PREDICTION_STAKE : -PREDICTION_STAKE;
+    }
+    setDuelOutcome(outcome);
+    setPoints((prev) => {
+      const next = Math.max(0, prev + delta);
+      try {
+        window.localStorage.setItem(PRED_KEY, JSON.stringify({ points: next }));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   };
 
   const executeMission = async (options?: {
@@ -639,6 +766,16 @@ export function App() {
       { id: jobId, prompt: targetPrompt, mode: targetMode, startedAt: Date.now() },
     ]);
     setActiveStep(0);
+    setDuelStartedAt(Date.now());
+    setDuelPrompt(targetPrompt);
+    setDuelMissionId(null);
+    setDuelPick(null);
+    duelPickRef.current = null;
+    setDuelOutcome(null);
+    setDuelKind(
+      PREVIEW_BY_ID[selectedCategory] ?? PREVIEW_KINDS[selectedCategory.length % PREVIEW_KINDS.length]
+    );
+    setDuelView("full");
 
     let stepTimer: number | undefined;
 
@@ -760,6 +897,8 @@ export function App() {
       });
 
       setMissions((prev) => [m, ...prev]);
+      setDuelMissionId(m.id);
+      resolvePrediction(m);
       setActiveMissionId(m.id);
       setSelectedParentId(m.winningAgentId);
       setViewingAgentId(m.winningAgentId);
@@ -1162,6 +1301,22 @@ export function App() {
                   stored on Walrus
                 </p>
               </div>
+              <div className="container">
+                <div className="hero-duel" aria-label="Example duel: two builders, same brief">
+                  <figure className="hero-frame hero-frame--a">
+                    <PreviewArt kind="planner" variant="a" />
+                    <figcaption>Builder A</figcaption>
+                  </figure>
+                  <span className="hero-vs">vs</span>
+                  <figure className="hero-frame hero-frame--b">
+                    <PreviewArt kind="planner" variant="b" />
+                    <figcaption>Builder B</figcaption>
+                  </figure>
+                </div>
+                <p className="hero-duel-note">
+                  Example: same brief, same model, two different takes. You keep one.
+                </p>
+              </div>
             </section>
 
             <section className="gallery-section">
@@ -1184,17 +1339,14 @@ export function App() {
                       onClick={() => launchUseCase(uc)}
                     >
                       <span className="usecase-thumb" aria-hidden="true">
-                        <span className="mini">
-                          <i />
-                          <b />
-                          <b />
-                          <b style={{ width: "58%" }} />
-                          <u />
-                        </span>
+                        <PreviewArt
+                          kind={previewKindFor(uc, i)}
+                          variant={i % 2 ? "b" : "a"}
+                        />
                       </span>
                       <strong className="usecase-title">{uc.title}</strong>
                       <span className="usecase-tagline">
-                        {USE_CASE_KIND[uc.id] ?? "Web app"} · tap to try this brief
+                        {USE_CASE_KIND[uc.id] ?? "Web app"}
                       </span>
                     </button>
                   ))}
@@ -1319,10 +1471,125 @@ export function App() {
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">Your account</h1>
+                  <h1 className="section-heading">Accounts</h1>
                   <p className="section-note">
-                    Your wallet is your account. There is no password, and
-                    Mitosis never holds your money.
+                    Look up any address, no wallet needed. Connect only when you
+                    want to run a funded duel or collect earnings.
+                  </p>
+                </div>
+              </div>
+
+              <form
+                className="lookup-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runLookup(lookupInput, lookupNet);
+                }}
+              >
+                <input
+                  type="text"
+                  className="field-input mono"
+                  placeholder="Paste an address, 0x…"
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                  aria-label="Address to look up"
+                  spellCheck={false}
+                />
+                <select
+                  className="field-input"
+                  value={lookupNet}
+                  onChange={(e) => setLookupNet(e.target.value)}
+                  aria-label="Network"
+                >
+                  {LOOKUP_NETWORKS.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="submit" className="btn btn-primary">
+                  Look up
+                </button>
+              </form>
+              {lookupError ? (
+                <p className="status-line status-line--error" role="status">
+                  {lookupError}
+                </p>
+              ) : null}
+
+              {lookupResult ? (
+                <div className="net-card net-card--live lookup-result">
+                  <span className="net-tag mono">
+                    {lookupResult.net.label} · read-only
+                  </span>
+                  <code className="addr mono">{lookupResult.address}</code>
+                  <div className="lookup-stats">
+                    <div>
+                      <span className="stat-label">Balance</span>
+                      <strong>
+                        {lookupResult.balance ?? "…"}
+                        {lookupResult.balance && lookupResult.balance !== "unavailable"
+                          ? lookupResult.net.chain === "arc"
+                            ? " USDC"
+                            : " ETH"
+                          : ""}
+                      </strong>
+                    </div>
+                    {lookupResult.net.chain === "arc" ? (
+                      <>
+                        <div>
+                          <span className="stat-label">Builders owned</span>
+                          <strong>
+                            {
+                              agents.filter(
+                                (a) =>
+                                  a.creatorWallet.toLowerCase() ===
+                                  lookupResult.address.toLowerCase()
+                              ).length
+                            }
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="stat-label">Earned</span>
+                          <strong>
+                            {agents
+                              .filter(
+                                (a) =>
+                                  a.creatorWallet.toLowerCase() ===
+                                  lookupResult.address.toLowerCase()
+                              )
+                              .reduce((sum, a) => sum + a.totalEarnedUsdc, 0)
+                              .toFixed(3)}{" "}
+                            USDC
+                          </strong>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+                  <div className="preset-row">
+                    <a
+                      className="preset-btn"
+                      href={`${lookupResult.net.explorer}${lookupResult.address}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      View on explorer
+                    </a>
+                  </div>
+                  <p className="section-note">
+                    {lookupResult.net.chain === "arc"
+                      ? "Builders and earnings come from duels saved in this browser."
+                      : "Mitosis runs on Arc Testnet today, so only the balance is shown here."}
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="section-header" style={{ marginTop: "var(--space-2xl)" }}>
+                <div>
+                  <h2 className="section-heading">Your wallet</h2>
+                  <p className="section-note">
+                    Your wallet is your account. There is no password, and Mitosis
+                    never holds your money.
                   </p>
                 </div>
               </div>
@@ -1330,8 +1597,8 @@ export function App() {
               {!walletAddress ? (
                 <div className="empty-ledger">
                   <p className="section-note">
-                    Connect a wallet to see your balance, your builders and what
-                    they have earned.
+                    Not connected. You only need to connect to sign something,
+                    like funding a duel.
                   </p>
                   <button
                     type="button"
@@ -2350,6 +2617,34 @@ export function App() {
           </span>
         </div>
       </footer>
+
+      {duelView !== "closed" ? (
+        <DuelOverlay
+          view={duelView}
+          running={running}
+          activeStep={activeStep}
+          startedAt={duelStartedAt}
+          prompt={duelPrompt}
+          error={runError}
+          kind={duelKind}
+          mission={missions.find((m) => m.id === duelMissionId) ?? null}
+          points={points}
+          pick={duelPick}
+          outcome={duelOutcome}
+          onPick={(side) => {
+            setDuelPick(side);
+            duelPickRef.current = side;
+          }}
+          onMinimize={() => setDuelView("min")}
+          onOpen={() => setDuelView("full")}
+          onClose={() => setDuelView("closed")}
+          onViewResult={() => {
+            setDuelView("closed");
+            if (duelMissionId !== null) setActiveMissionId(duelMissionId);
+            navigate("/studio");
+          }}
+        />
+      ) : null}
 
       {inspectedBlob ? (
         <div

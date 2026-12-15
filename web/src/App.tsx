@@ -1,3 +1,4 @@
+import { MyApps, type LibraryApp } from "./components/MyApps";
 import { useEffect, useRef, useState } from "react";
 import { createPublicClient, formatEther, http, isAddress, type Address } from "viem";
 import { base, mainnet } from "viem/chains";
@@ -34,7 +35,7 @@ import {
 } from "./lib/arc";
 import { BUILDER_EXPECTATIONS, STARTER_TEMPLATES } from "./lib/starterTemplates";
 
-type PageRoute = "/" | "/studio" | "/lineage" | "/proof" | "/account";
+type PageRoute = "/" | "/studio" | "/apps" | "/lineage" | "/proof" | "/account";
 
 interface MorseStoredBlob {
   blobId: string;
@@ -343,6 +344,7 @@ const USE_CASES = [
 function parseRoute(pathname: string): PageRoute {
   if (
     pathname === "/studio" ||
+    pathname === "/apps" ||
     pathname === "/lineage" ||
     pathname === "/proof" ||
     pathname === "/account"
@@ -1161,6 +1163,16 @@ export function App() {
         .filter((s): s is string => Boolean(s && s !== "auto"))
     )
   ).sort();
+  const libraryApps: LibraryApp[] = missions
+    .filter((m) => m.mode === "app" && m.deliverableMarkdown)
+    .map((m) => ({
+      id: m.id,
+      title: m.prompt.split(/[.\n]/)[0].slice(0, 60) || `App #${m.id}`,
+      prompt: m.prompt,
+      html: m.deliverableMarkdown,
+      createdAt: m.createdAt,
+    }));
+
   const latestMission =
     (activeMissionId !== null
       ? missions.find((m) => m.id === activeMissionId)
@@ -1250,6 +1262,7 @@ export function App() {
               [
                 ["/", "Home"],
                 ["/studio", "Make an app"],
+                ["/apps", "Your apps"],
                 ["/lineage", "Builders"],
                 ["/account", "Account"],
                 ["/proof", "Proof"],
@@ -2370,6 +2383,20 @@ export function App() {
               ) : null}
             </div>
           </section>
+        ) : null}
+
+        {route === "/apps" ? (
+          <MyApps
+            apps={libraryApps}
+            onDownload={handleDownloadHtml}
+            onMake={() => navigate("/studio")}
+            onRemake={(p, html) => {
+              setMissionMode("app");
+              setPrompt(`${p}\n\nChanges I want this time: `);
+              void html;
+              navigate("/studio");
+            }}
+          />
         ) : null}
 
         {route === "/lineage" ? (

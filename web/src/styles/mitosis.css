@@ -671,3 +671,17 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .honest-grid ul { padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: var(--color-muted); font-size: 0.92rem; }
 .honest-grid > div:last-child ul { border-left: 3px solid var(--color-b); padding-left: 22px; }
 @media (max-width: 60rem) { .honest-grid { grid-template-columns: 1fr; } }
+
+/* My apps + share */
+.share-wrap { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.share-link { font-size: var(--text-xs); color: var(--color-a-text); text-decoration: underline; word-break: break-all; }
+.share-msg { font-size: var(--text-xs); color: var(--color-muted); }
+.share-msg--err { color: var(--color-b-text); }
+.myapps { padding-top: var(--space-xl); padding-bottom: var(--space-2xl); }
+.myapps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--space-lg); margin-top: var(--space-lg); }
+.myapp-card { display: flex; flex-direction: column; gap: var(--space-sm); }
+.myapp-frame { position: relative; aspect-ratio: 16 / 11; border: 1px solid var(--color-line); border-radius: var(--radius-lg); overflow: hidden; background: var(--color-panel); box-shadow: var(--shadow-soft); }
+.myapp-frame iframe { width: 200%; height: 200%; border: 0; transform: scale(0.5); transform-origin: 0 0; pointer-events: none; background: #fff; }
+.myapp-title { font-size: var(--text-lg); }
+.myapp-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.myapps-empty { margin-top: var(--space-xl); padding: var(--space-xl); border: 1px dashed var(--color-line); border-radius: var(--radius-lg); display: grid; gap: var(--space-md); justify-items: start; }

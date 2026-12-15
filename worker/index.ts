@@ -2419,6 +2419,73 @@ async function handleReadBlob(blobId: string, env: Env): Promise<Response> {
   }
 }
 
+// ---- Public share links for finished apps -------------------------------
+// POST /api/apps stores the app's HTML on Walrus and returns an id; GET /a/:id
+// serves it as a standalone page in a CSP sandbox (scripts allowed, no access
+// to mitosis cookies/storage because the sandbox gives it an opaque origin).
+const SHARE_MAX_BYTES = 400_000;
+const SHARE_ID_RE = /^[A-Za-z0-9_-]{20,64}$/;
+
+async function handlePublishApp(request: Request, env: Env): Promise<Response> {
+  let body: { html?: unknown };
+  try {
+    body = (await request.json()) as { html?: unknown };
+  } catch {
+    return Response.json({ error: "Send JSON like {\"html\": \"<!doctype html>...\"}." }, { status: 400 });
+  }
+  const html = typeof body.html === "string" ? body.html : "";
+  if (!/<html|<!doctype|<body|<div|<script/i.test(html)) {
+    return Response.json({ error: "That does not look like a web page." }, { status: 400 });
+  }
+  if (new TextEncoder().encode(html).byteLength > SHARE_MAX_BYTES) {
+    return Response.json({ error: "App is too large to share (400 KB limit)." }, { status: 413 });
+  }
+  const stored = await publishToWalrus(html, "text/html", env);
+  if (stored.mode !== "walrus-testnet-morse") {
+    return Response.json(
+      { error: "Storage is unreachable right now, so a public link could not be made. Download the file instead, or try again in a minute." },
+      { status: 503 }
+    );
+  }
+  const origin = new URL(request.url).origin;
+  return Response.json({ id: stored.blobId, url: `${origin}/a/${stored.blobId}` });
+}
+
+async function handleServeApp(id: string, env: Env): Promise<Response> {
+  if (!SHARE_ID_RE.test(id)) return new Response("Not found", { status: 404 });
+  const aggregator = (
+    env.WALRUS_AGGREGATOR_URL || "https://aggregator.walrus-testnet.walrus.space"
+  ).replace(/\/$/, "");
+  let html: string;
+  try {
+    const res = await fetch(`${aggregator}/v1/blobs/${encodeURIComponent(id)}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      return new Response(
+        "<!doctype html><meta charset=utf-8><title>App not found</title><body style=\"font-family:system-ui;padding:3rem;max-width:34rem\"><h1>App not found</h1><p>This app is no longer stored (shared apps are kept on Walrus testnet for a limited time).</p><p><a href=\"/studio\">Make your own on Mitosis</a></p>",
+        { status: 404, headers: { "Content-Type": "text/html;charset=utf-8" } }
+      );
+    }
+    html = await res.text();
+  } catch {
+    return new Response("Storage is unreachable right now. Try again shortly.", { status: 502 });
+  }
+  const bar =
+    '<a href="/studio" target="_top" style="position:fixed;right:12px;bottom:12px;z-index:2147483647;font:600 12px/1 system-ui,sans-serif;background:#1f1f1c;color:#fbfaf7;padding:9px 12px;border-radius:999px;text-decoration:none;box-shadow:0 2px 10px rgba(0,0,0,.25)">Made on Mitosis \u2014 make your own</a>';
+  const withBar = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${bar}</body>`) : html + bar;
+  return new Response(withBar, {
+    headers: {
+      "Content-Type": "text/html;charset=utf-8",
+      "Content-Security-Policy":
+        "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -2478,6 +2545,14 @@ export default {
         url.searchParams.get("stream") === "1" ||
         (request.headers.get("accept") || "").includes("text/event-stream");
       return wantsStream ? streamMission(request, env) : handleRunMission(request, env);
+    }
+
+    if (url.pathname === "/api/apps" && request.method === "POST") {
+      return handlePublishApp(request, env);
+    }
+
+    if (url.pathname.startsWith("/a/") && request.method === "GET") {
+      return handleServeApp(decodeURIComponent(url.pathname.slice(3)), env);
     }
 
     if (url.pathname.startsWith("/api/blobs/") && request.method === "GET") {

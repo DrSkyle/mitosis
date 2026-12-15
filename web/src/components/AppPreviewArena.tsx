@@ -1,3 +1,4 @@
+import { ShareButton } from "./ShareButton";
 import { useEffect, useState } from "react";
 import { CellMark } from "./CellMark";
 
@@ -227,6 +228,7 @@ export function AppPreviewArena({
             >
               Download .html
             </button>
+            <ShareButton html={selected.fullOutput || ""} />
           </div>
         ) : null}
       </div>

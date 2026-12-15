@@ -25,6 +25,7 @@ import {
   truncateAddress,
   truncateBlobId,
 } from "./lib/arc";
+import { STARTER_TEMPLATES } from "./lib/starterTemplates";
 
 type PageRoute = "/" | "/studio" | "/lineage" | "/proof" | "/account";
 
@@ -195,65 +196,11 @@ const INITIAL_AGENTS: AgentNode[] = [
   },
 ];
 
-const APP_USE_CASES = [
-  {
-    id: "focus-app",
-    mode: "app" as const,
-    title: "Focus Timer + Synth Ambience",
-    tagline: "Craft UI builder vs. dark studio creative coder",
-    prompt:
-      "Build an interactive Pomodoro focus timer app with customizable durations, a task checklist, session streak counter, Web Audio gentle chime + brown noise toggle, and keyboard shortcuts (Space to start/pause).",
-  },
-  {
-    id: "pricing-calc",
-    mode: "app" as const,
-    title: "SaaS Pricing & ROI Calculator",
-    tagline: "Editorial Swiss utility vs. interactive visual cockpit",
-    prompt:
-      "Build an interactive SaaS pricing and ROI calculator with monthly/annual billing toggle, team seat slider, usage tier comparison cards, live savings breakdown chart, and instant quote summary export.",
-  },
-  {
-    id: "runway-sim",
-    mode: "app" as const,
-    title: "Startup Runway & Burn Simulator",
-    tagline: "Precision financial tool vs. scenario explorer",
-    prompt:
-      "Build a startup burn-rate and runway simulator with cash balance, editable expense items, MRR growth rate slider, live SVG runway chart showing zero-cash month, and CSV export.",
-  },
-  {
-    id: "kanban-board",
-    mode: "app" as const,
-    title: "Drag-and-Drop Kanban Board",
-    tagline: "Minimalist productivity vs. tactile power workspace",
-    prompt:
-      "Build a drag-and-drop Kanban sprint board with To Do, In Progress, and Done columns, priority badges, add/delete/edit cards, search filter, and card counts per column.",
-  },
-  {
-    id: "pitch-deck",
-    mode: "app" as const,
-    title: "Interactive Pitch Deck Viewer",
-    tagline: "Clean investor deck vs. animated visual showcase",
-    prompt:
-      "Build a 6-slide interactive startup pitch deck viewer with arrow-key navigation, progress bar, animated key metric counters, visual traction chart, and a speaker notes toggle.",
-  },
-  {
-    id: "arcade-game",
-    mode: "app" as const,
-    title: "Playable Neon Brick Breaker",
-    tagline: "Tight arcade physics vs. synthwave juice & combos",
-    prompt:
-      "Build a playable HTML5 Canvas Breakout / Brick Breaker arcade game with mouse and arrow-key paddle control, multi-hit bricks, combo score multiplier, Web Audio retro sound effects, and restart screen.",
-  },
-];
+const APP_USE_CASES = STARTER_TEMPLATES;
 
-const USE_CASE_KIND: Record<string, string> = {
-  "focus-app": "Productivity",
-  "pricing-calc": "Business tool",
-  "runway-sim": "Finance",
-  "kanban-board": "Productivity",
-  "pitch-deck": "Presentation",
-  "arcade-game": "Game",
-};
+const USE_CASE_KIND: Record<string, string> = Object.fromEntries(
+  STARTER_TEMPLATES.map((t) => [t.id, t.kind])
+);
 
 const USE_CASES = [
   {
@@ -1492,7 +1439,7 @@ export function App() {
                       id="mission-prompt"
                       className="field-textarea field-textarea--hero"
                       value={prompt}
-                      placeholder="A focus timer with a task list and a chime…"
+                      placeholder="A trip expense splitter with a settle-up list and a spend chart…"
                       onChange={(e) => setPrompt(e.target.value)}
                       required
                     />

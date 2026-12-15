@@ -63,6 +63,8 @@ interface RunRequestBody {
   budgetUsdc: number;
   sponsorWallet?: string;
   arcFundingTxHash?: string;
+  /** Test control: build from the raw request with no brief-expansion step. */
+  skipPlanning?: boolean;
   byokApiKey?: string;
   byokBaseUrl?: string;
   byokModel?: string;
@@ -212,7 +214,7 @@ function computeTrueSkill2Update(
 
 const APP_OUTPUT_CONTRACT = [
   "OUTPUT CONTRACT: Return ONLY one complete, self-contained HTML5 document, starting with <!DOCTYPE html> and ending with </html>. All CSS in <style>, all JavaScript in <script>. No markdown fences, no commentary outside the HTML.",
-  "READ THE REQUEST FIRST. Silently list every concrete thing the person asked for (each feature, each input, each number, name, label and output). Every item must exist as a visible, working part of the UI, using their own words for labels and their own numbers and names as starter data. Never swap a requested feature for a generic one, and never invent features they did not ask for until all of theirs work.",
+  "READ THE REQUEST FIRST. Silently list every concrete thing the person asked for (each feature, each input, each number, name, label and output). Every item must exist as a visible, working part of the UI, using their own words for labels and their own numbers and names as starter data. Never swap a requested feature for a generic one, and never invent features they did not ask for until all of theirs work. If a PRODUCT BRIEF is included, it is your own plan: build every feature in it too, but their words always win.",
   "MAKE THE FEATURES WORK TOGETHER. Keep one `state` object and one `render()` that redraws everything from it, so adding an item updates the list, the totals, the chart and the saved copy in one step. Charts are inline SVG or canvas computed from state, never static pictures.",
   "RUN INSIDE A SANDBOXED PREVIEW. No external scripts, fonts, images or fetch calls. Never call alert(), confirm() or prompt(); use inline UI. Wrap every localStorage access in try/catch and fall back to in-memory state. For export, build a Blob and click a download link, and ALSO show the content in a selectable textarea with a Copy button, because downloads can be blocked. Every navigator.clipboard.writeText() needs .catch() with a textarea-select fallback. Guard edge cases: clamp negative numbers, handle empty lists and division by zero, never show NaN. Charts must read from state and update on every change.",
   "CRAFT BAR: calm, modern product UI (think Linear or Apple Notes). CSS custom properties in :root, system font stack, designed buttons, inputs and focus states, clear spacing, responsive down to 360px wide, empty states with a short hint, realistic starter data (never Task 1/Task 2 or lorem ipsum), keyboard shortcuts for the main action. Primary actions are prominent above the fold.",
@@ -457,18 +459,42 @@ export interface LlmResult {
   truncated: boolean;
 }
 
+// A user-supplied key (BYOK) is only ever sent to the endpoint the user chose,
+// never to the server's configured provider, and the user's model/base URL are
+// ignored unless they also supplied a key. The key lives for this one request:
+// it is not logged, not stored, and not written into any published blob.
 export function resolveLlmTarget(
   env: Env,
   byok?: { apiKey?: string; baseUrl?: string; model?: string }
 ) {
-  const apiKey = byok?.apiKey?.trim() || env.LLM_API_KEY?.trim();
-  const baseUrl = (
-    byok?.baseUrl?.trim() ||
-    env.LLM_BASE_URL?.trim() ||
-    "https://api.openai.com/v1"
-  ).replace(/\/$/, "");
-  const model = byok?.model?.trim() || env.LLM_MODEL?.trim() || "gpt-4o-mini";
-  return { apiKey, baseUrl, model };
+  const userKey = byok?.apiKey?.trim();
+  if (userKey) {
+    const requested = byok?.baseUrl?.trim();
+    const baseUrl = (requested && isSafeByokBaseUrl(requested)
+      ? requested
+      : "https://api.openai.com/v1"
+    ).replace(/\/$/, "");
+    return { apiKey: userKey, baseUrl, model: byok?.model?.trim() || "gpt-4o-mini", byok: true };
+  }
+  const apiKey = env.LLM_API_KEY?.trim();
+  const baseUrl = (env.LLM_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
+  const model = env.LLM_MODEL?.trim() || "gpt-4o-mini";
+  return { apiKey, baseUrl, model, byok: false };
+}
+
+// https only, and no loopback/private hosts, so a BYOK base URL cannot be used
+// to make the Worker call into internal addresses.
+export function isSafeByokBaseUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return false;
+    if (/^\[/.test(h) || /^(127|10|0)\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // One streamed chat completion with an idle timeout.
@@ -1427,6 +1453,47 @@ export function lintApp(html: string): string[] {
   return issues;
 }
 
+// Brief expansion. People type casually ("a habit tracker", "split bills app").
+// Before anything is built, each builder runs its OWN planner step, in its own
+// voice (its evolved system prompt), that turns the casual line into a real
+// product spec: features, flow, visual direction, sample data and edge cases.
+// Two builders therefore make two different plans, and the better build wins.
+const PLANNER_SYSTEM = [
+  "You are the planning half of a product designer + engineer. A person typed a short, casual request for a small web app. Your job is to turn it into the brief a great builder would want, BEFORE any code is written.",
+  "Think about who will use it and what a delighted user would expect that they did not say. Interpret generously and concretely: a 'todo app' also needs edit, complete, filter, counts, and a good empty state; a 'budget app' needs categories, totals, a chart and clear over/under states.",
+  "Write the brief as plain text with these sections, tight and specific (no filler, no code, 350-600 words total):",
+  "APP: a short real product name and a one-sentence promise.",
+  "MUST-HAVE FEATURES: 5-8 concrete features, ordered by importance. Keep every detail the person actually typed (their words, names, numbers). Each feature says what the user does and what they see.",
+  "SCREEN & FLOW: the layout on desktop and at 360px wide, what sits above the fold, the main action, and how data flows between parts (one state, everything redraws).",
+  "VISUAL POLISH: a specific direction: palette as hex values, type choice from system fonts, spacing rhythm, corner radius, one signature visual touch, hover/focus/active states, a small animation or transition. Pretty but restrained, never generic purple gradients.",
+  "STARTER DATA: realistic sample content that fits the idea (real-sounding names and numbers, never 'Item 1' or lorem ipsum).",
+  "EDGE CASES: empty state, invalid input, huge or negative numbers, long text, duplicates, no saved data, storage blocked.",
+  "SCOPE GUARD: the app is ONE self-contained HTML file of about 9,000-13,000 characters with no external resources, so cut anything that cannot be done well in that size. Finished and polished beats ambitious and broken.",
+].join("\n");
+
+async function planBrief(
+  casualRequest: string,
+  spec: { name: string; role: string; mutationThesis?: string; systemPrompt: string },
+  env: Env,
+  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+): Promise<string | null> {
+  // The planner speaks in the builder's own voice, so each builder plans differently.
+  const persona = spec.systemPrompt.split("OUTPUT CONTRACT:")[0].trim().slice(0, 700);
+  try {
+    const { text } = await runRealLlm(
+      `${PLANNER_SYSTEM}\n\nYou plan in the voice and taste of this builder, so the brief reflects its strengths:\n${spec.name}, ${spec.role}. ${spec.mutationThesis || ""}\n${persona}`,
+      `The person's request, exactly as they typed it:\n"${casualRequest.slice(0, 1200)}"\n\nWrite the brief now.`,
+      env,
+      byok,
+      { maxTokens: 1100, temperature: 0.6, pinned: true }
+    );
+    const brief = text.trim();
+    return brief.length >= 200 ? brief.slice(0, 4500) : null;
+  } catch {
+    return null; // a failed plan must never fail the build: it just builds from the raw request
+  }
+}
+
 type BuilderOutcome =
   | {
       ok: true;
@@ -1435,6 +1502,7 @@ type BuilderOutcome =
       fixRounds: number;
       issues: string[];
       attempts: string[];
+      plan?: string;
     }
   | { ok: false; error: string; finishedMs: number; attempts: string[]; fixRounds: 0 };
 
@@ -1442,7 +1510,12 @@ async function runDuelBuilder(args: {
   idx: 0 | 1;
   agentId: number;
   spec: MutatedSpec;
-  userPrompt: string;
+  /** The person's request as typed. */
+  casualRequest: string;
+  /** Builds the final build prompt, with this builder's own brief when it has one. */
+  makeUserPrompt: (plan?: string) => string;
+  /** Run the brief-expansion step first (new app builds only). */
+  planFirst: boolean;
   mode: "app" | "text";
   maxTokens: number;
   env: Env;
@@ -1450,7 +1523,7 @@ async function runDuelBuilder(args: {
   t0: number;
   emit?: ProgressEmit;
 }): Promise<BuilderOutcome> {
-  const { idx, agentId, spec, userPrompt, mode, maxTokens, env, byok, t0, emit } = args;
+  const { idx, agentId, spec, casualRequest, makeUserPrompt, planFirst, mode, maxTokens, env, byok, t0, emit } = args;
   const expectedChars = maxTokens * 3.3;
   const send = (stage: string, extra: Record<string, unknown> = {}) =>
     emit?.({
@@ -1464,7 +1537,13 @@ async function runDuelBuilder(args: {
     });
   let lastEmit = 0;
   try {
-    send("writing", { pct: 2, chars: 0 });
+    let plan: string | undefined;
+    if (planFirst) {
+      send("planning", { pct: 4 });
+      plan = (await planBrief(casualRequest, spec, env, byok)) || undefined;
+    }
+    const userPrompt = makeUserPrompt(plan);
+    send("writing", { pct: 8, chars: 0 });
     let run = await runRealLlm(spec.systemPrompt, userPrompt, env, byok, {
       maxTokens,
       preferCoder: mode === "app",
@@ -1473,7 +1552,7 @@ async function runDuelBuilder(args: {
         const now = Date.now();
         if (now - lastEmit < 350) return;
         lastEmit = now;
-        send("writing", { chars, pct: Math.min(80, Math.round((chars / expectedChars) * 80)) });
+        send("writing", { chars, pct: Math.min(80, 8 + Math.round((chars / expectedChars) * 72)) });
       },
     });
     let fixRounds = 0;
@@ -1490,7 +1569,7 @@ async function runDuelBuilder(args: {
             spec.systemPrompt,
             `Here is the app you wrote. An automated check found these problems:\n${issues
               .map((x) => `- ${x}`)
-              .join("\n")}\n\nFix every problem. Keep everything that already works and keep every feature the user asked for. Return the COMPLETE corrected document.\n\nOriginal request:\n${userPrompt.slice(0, 1800)}\n\nCurrent document:\n${current.html.slice(0, 15000)}`,
+              .join("\n")}\n\nFix every problem. Keep everything that already works and keep every feature the user asked for. Return the COMPLETE corrected document.\n\nOriginal request and brief:\n${userPrompt.slice(0, 6000)}\n\nCurrent document:\n${current.html.slice(0, 15000)}`,
             env,
             byok,
             { maxTokens, temperature: 0.25, preferCoder: true, pinned: true }
@@ -1509,7 +1588,7 @@ async function runDuelBuilder(args: {
       if (!current.isComplete) run = { ...run, truncated: true };
     }
     send("done", { pct: 100, fixRounds, issues: issues.length });
-    return { ok: true, run, finishedMs: Date.now() - t0, fixRounds, issues, attempts: [] };
+    return { ok: true, run, finishedMs: Date.now() - t0, fixRounds, issues, attempts: [], plan };
   } catch (err) {
     const attempts = err instanceof LlmUnavailableError ? err.attempts : [];
     const error = err instanceof Error ? err.message : "Builder failed";
@@ -1704,12 +1783,17 @@ async function handleRunMission(
       ? await encryptForWalrus(rawMissionJson)
       : null;
 
-    const specialistUserPrompt =
+    const buildPromptFor = (plan?: string) =>
       mode === "app" && previousAppCode
-        ? `Upgrade and evolve this existing winning web app based on the user's new instruction.\n\nUser Upgrade Instruction:\n${body.prompt.trim()}\n\nCurrent Winning App HTML:\n${previousAppCode.slice(0, 14000)}\n\n${APP_OUTPUT_CONTRACT}`
+        ? `Upgrade and evolve this existing winning web app based on the user's new instruction.\n\nUser Upgrade Instruction:\n${body.prompt!.trim()}\n\nCurrent Winning App HTML:\n${previousAppCode.slice(0, 14000)}\n\n${APP_OUTPUT_CONTRACT}`
         : mode === "app"
-          ? `Build a complete, genuinely useful, interactive single-file web application for this request:\n\n${body.prompt.trim()}\n\n${APP_OUTPUT_CONTRACT}`
-          : body.prompt.trim();
+          ? `Build a complete, genuinely useful, beautiful, interactive single-file web application for this request, exactly as the person typed it:\n\n${body.prompt!.trim()}\n\n${
+              plan
+                ? `PRODUCT BRIEF (your own planning step expanded the request; build all of it, polished and working; where it ever conflicts with the person's own words, their words win):\n${plan}\n\n`
+                : ""
+            }${APP_OUTPUT_CONTRACT}`
+          : body.prompt!.trim();
+    const specialistUserPrompt = buildPromptFor();
 
     const specialistMaxTokens = mode === "app" ? 6000 : 2400;
 
@@ -1724,13 +1808,17 @@ async function handleRunMission(
       const directSystem = `${parent.systemPrompt}${skillsAddon}${
         mode === "app" ? `\n\n${APP_OUTPUT_CONTRACT}` : ""
       }`;
+      const directPlan =
+        mode === "app" && !previousAppCode && !body.skipPlanning
+          ? await planBrief(body.prompt!.trim(), { name: parent.name, role: parent.role, systemPrompt: parent.systemPrompt }, env, byok)
+          : null;
       const [missionBlobRaw, runDirect] = await Promise.all([
         publishToWalrus(
           sealedMission ? sealedMission.sealedJson : rawMissionJson,
           "application/json",
           env
         ),
-        runRealLlm(directSystem, specialistUserPrompt, env, byok, {
+        runRealLlm(directSystem, buildPromptFor(directPlan || undefined), env, byok, {
           maxTokens: specialistMaxTokens,
           preferCoder: mode === "app",
         }),
@@ -1822,6 +1910,7 @@ async function handleRunMission(
                 ? "Direct run hit token limit before finishing."
                 : "Executed directly by chosen specialist without spawning extra mutations.",
               fullOutput: finalDeliverable,
+              brief: directPlan || undefined,
             },
           ],
           payouts: {
@@ -1863,7 +1952,9 @@ async function handleRunMission(
         idx,
         agentId: baseAgentId + idx,
         spec: specs[idx],
-        userPrompt: specialistUserPrompt,
+        casualRequest: body.prompt!.trim(),
+        makeUserPrompt: (plan) => buildPromptFor(plan),
+        planFirst: mode === "app" && !previousAppCode && !body.skipPlanning,
         mode,
         maxTokens: specialistMaxTokens,
         env,
@@ -1974,6 +2065,11 @@ async function handleRunMission(
 
     const winnerIdx = verdict.winnerIndex;
     const loserIdx = winnerIdx === 0 ? 1 : 0;
+    const planOf = (i: number) => {
+      const b = builders[i];
+      return b.ok && b.plan ? b.plan : "";
+    };
+    const winnerBrief = planOf(winnerIdx) ? `\n\nProduct brief you planned (keep honoring it):\n${planOf(winnerIdx)}` : "";
 
     // 2.5. Budget-Proportional Test-Time Compute Scaling
     let computeTier: string;
@@ -1987,7 +2083,7 @@ async function handleRunMission(
           mode === "app"
             ? `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival app builder. Perform a Deep Synthesis & Polish pass: merge the best UX/feature ideas from the rival app, fix every flaw identified by the Judge, and return a complete, bug-free, upgraded single-file HTML5 app.`
             : `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1 against a rival specialist. Now perform a Deep Synthesis & Adversarial Stress-Test pass: merge the strongest counter-insights from your rival, fix every flaw identified by the Judge, and output a definitive, complete, well-finished final Markdown report.`,
-          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx] || "(rival did not finish)"}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
+          `Original Request:\n${body.prompt.trim()}${winnerBrief}\n\nYour Round-1 Output:\n${outputs[winnerIdx]}\n\nRival Specialist Output:\n${outputs[loserIdx] || "(rival did not finish)"}\n\nJudge Critique & Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
           { maxTokens: mode === "app" ? 4200 : 2800, temperature: 0.5, preferCoder: mode === "app", pinned: true }
@@ -2013,7 +2109,7 @@ async function handleRunMission(
           mode === "app"
             ? `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Perform a Reflexion polish pass: directly address the Judge's improvement gradient to elevate visual polish, responsiveness, and interactive reliability in a complete single-file HTML5 app.`
             : `${spawnedChildren[winnerIdx].systemPrompt}\n\nYou won Round 1. Now perform a Reflexion self-refinement pass: directly address the Judge's improvement gradient to sharpen specificity, numbers, and execution clarity in clean, complete Markdown.`,
-          `Original Request:\n${body.prompt.trim()}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
+          `Original Request:\n${body.prompt.trim()}${winnerBrief}\n\nYour Round-1 Draft:\n${outputs[winnerIdx]}\n\nJudge Improvement Gradient:\n${verdict.nextGenGradient}`,
           env,
           byok,
           { maxTokens: mode === "app" ? 4200 : 2600, temperature: 0.5, preferCoder: mode === "app", pinned: true }
@@ -2110,6 +2206,7 @@ async function handleRunMission(
         verdict: winnerIdx === 0 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueA,
         fullOutput: winnerIdx === 0 ? finalDeliverable : outputs[0],
+        brief: planOf(0) || undefined,
         finishedMs: builders[0].finishedMs,
         buildStatus: builders[0].ok ? ("finished" as const) : ("failed" as const),
         buildNote: builders[0].ok
@@ -2132,6 +2229,7 @@ async function handleRunMission(
         verdict: winnerIdx === 1 ? ("winner" as const) : ("pruned" as const),
         critique: verdict.critiqueB,
         fullOutput: winnerIdx === 1 ? finalDeliverable : outputs[1],
+        brief: planOf(1) || undefined,
         finishedMs: builders[1].finishedMs,
         buildStatus: builders[1].ok ? ("finished" as const) : ("failed" as const),
         buildNote: builders[1].ok

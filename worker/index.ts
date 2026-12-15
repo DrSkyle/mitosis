@@ -13,6 +13,8 @@ interface WorkersAi {
   ): Promise<{ response?: string }>;
 }
 
+import { flattenProject, hasFileBlocks, parseFileBlocks, toProjectText } from "../web/src/lib/project";
+
 interface Env {
   ASSETS: Fetcher;
   AI?: WorkersAi;
@@ -73,6 +75,8 @@ interface RunRequestBody {
   arcFundingTxHash?: string;
   /** Test control: build from the raw request with no brief-expansion step. */
   skipPlanning?: boolean;
+  /** "project": builders write several files (html, css, js) that are flattened for judging. */
+  format?: "page" | "project";
   byokApiKey?: string;
   byokBaseUrl?: string;
   byokModel?: string;
@@ -230,7 +234,30 @@ const APP_OUTPUT_CONTRACT = [
   "BEFORE YOU FINISH, CHECK: every getElementById id exists in the markup; every button has a handler; every function you call is defined; brackets are balanced; the document is closed.",
 ].join(" ");
 
+const PROJECT_OUTPUT_CONTRACT = [
+  "OUTPUT CONTRACT: Build a small multi-file web app that runs with NO build step and NO backend. Return ONLY file blocks, each starting with a line `=== FILE: path ===` followed by that file's complete contents. No markdown fences, no commentary. Files, in this order: index.html FIRST, then styles.css, then one to four JavaScript files (for example state.js for data and storage, views.js for rendering, app.js for wiring and startup). Allowed file types: .html .css .js .json. Use only these flat paths.",
+  "index.html is one page. It links styles.css with <link rel=\"stylesheet\" href=\"styles.css\"> and loads each script with <script src=\"state.js\"></script> in dependency order, at the end of <body>. Scripts are PLAIN classic scripts that share globals: NO import, NO export, NO modules. Put data and helpers in earlier files and rendering and wiring in later ones. Screens inside the app use hash routes (#/list, #/settings) switched by one function, not separate html files.",
+  "READ THE REQUEST FIRST. Silently list every concrete thing the person asked for (each feature, input, number, name, label and output). Every item must exist as a visible, working part of the UI, using their words for labels and their numbers and names as starter data. Never swap a requested feature for a generic one. If a PRODUCT BRIEF is included, build every feature in it too, but their words win.",
+  "ARCHITECTURE: one `state` object in state.js with load/save helpers, pure render functions in views.js that redraw from state, and app.js that attaches event listeners and calls render(). Adding an item must update every dependent view in one step.",
+  "RUN INSIDE A SANDBOXED PREVIEW. No external scripts, fonts, images, CDNs or fetch calls. Never call alert(), confirm() or prompt(). Wrap every localStorage access in try/catch with an in-memory fallback. Export with a Blob download link and ALSO show the content in a selectable textarea with a Copy button. Clipboard calls need .catch() with a fallback. Guard empty lists, negative numbers, division by zero; never show NaN.",
+  "CRAFT BAR: calm, modern product UI. CSS custom properties in :root, system font stack, designed buttons, inputs and focus states, responsive down to 360px, empty states with a hint, realistic starter data (never Item 1 or lorem ipsum).",
+  "SIZE: 14,000 to 19,000 characters across all files together. Short functions, no giant comments, no repeated markup, so you are never cut off.",
+  "BEFORE YOU FINISH, CHECK: every id used in JS exists in index.html; every file index.html references is provided; every function you call is defined in an earlier or same file; brackets are balanced; every file is complete.",
+].join(" ");
+
+const contractFor = (project?: boolean) => (project ? PROJECT_OUTPUT_CONTRACT : APP_OUTPUT_CONTRACT);
+
 function extractHtmlApp(raw: string): { html: string; isComplete: boolean } {
+  if (hasFileBlocks(raw)) {
+    // Multi-file project: flatten it into one document (every block keeps its data-file path).
+    const { html, missing } = flattenProject(parseFileBlocks(raw));
+    if (html) {
+      const probe = html.replace(/<script\b[^>]*\bsrc\s*=\s*["'](?!https?:)[^"']+["'][^>]*>\s*<\/script>/gi, "");
+      const ok = missing.length === 0 && probe === html && /<\/html>/i.test(html) && /<\/body>/i.test(html);
+      return { html: html.trim(), isComplete: ok };
+    }
+    return { html: "", isComplete: false };
+  }
   let cleaned = raw.trim();
   const fenced = cleaned.match(/```(?:html)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {
@@ -738,7 +765,8 @@ async function evolveChildGenomes(
   mode: "app" | "text" = "text",
   requestedClade = "auto",
   activeSkills: SkillGeneInput[] = [],
-  gepaDiagnostics?: string
+  gepaDiagnostics?: string,
+  project = false
 ): Promise<[MutatedSpec, MutatedSpec]> {
   const nextGen = parent.generation + 1;
   const isAppMode = mode === "app";
@@ -782,7 +810,7 @@ async function evolveChildGenomes(
     .join("\n\n");
 
   const withContract = (sp: string) =>
-    `${sp}${skillsBlock}${isAppMode ? `\n\n${APP_OUTPUT_CONTRACT}` : ""}`;
+    `${sp}${skillsBlock}${isAppMode ? `\n\n${contractFor(project)}` : ""}`;
 
   try {
     const { text } = await runRealLlm(mutatorSystem, mutatorUser, env, byok, {
@@ -1449,6 +1477,13 @@ export function lintApp(html: string): string[] {
     issues.push(`Inline handlers call functions that are not defined: ${[...missingFns].slice(0, 6).join(", ")}.`);
   }
 
+  const unresolved = [...html.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["'](?!https?:|#|data:)([^"']+\.(?:js|css))["']/gi)].map((m) => m[1]);
+  if (unresolved.length) {
+    issues.push(`index.html references files that were not provided: ${[...new Set(unresolved)].slice(0, 5).join(", ")}. Provide each one as its own file block.`);
+  }
+  if (/^\s*(import\s.+from\s|import\s*["'(]|export\s+(default|const|function|class|let|var|\{))/m.test(js) && /data-file=/.test(html)) {
+    issues.push("A script uses import/export. Files must be plain classic scripts that share globals, with no modules.");
+  }
   if (/<script[^>]+src=["']https?:/i.test(html) || /<link[^>]+href=["']https?:[^"']*\.css/i.test(html)) {
     issues.push("It loads an external script/stylesheet; the preview is sandboxed and offline-safe, so inline everything.");
   }
@@ -1483,13 +1518,14 @@ async function planBrief(
   casualRequest: string,
   spec: { name: string; role: string; mutationThesis?: string; systemPrompt: string },
   env: Env,
-  byok?: { apiKey?: string; baseUrl?: string; model?: string }
+  byok?: { apiKey?: string; baseUrl?: string; model?: string },
+  project = false
 ): Promise<string | null> {
   // The planner speaks in the builder's own voice, so each builder plans differently.
   const persona = spec.systemPrompt.split("OUTPUT CONTRACT:")[0].trim().slice(0, 700);
   try {
     const { text } = await runRealLlm(
-      `${PLANNER_SYSTEM}\n\nYou plan in the voice and taste of this builder, so the brief reflects its strengths:\n${spec.name}, ${spec.role}. ${spec.mutationThesis || ""}\n${persona}`,
+      `${project ? PLANNER_SYSTEM.replace(/SCOPE GUARD:.*$/s, "SCOPE GUARD: the app is a small multi-file project (index.html, styles.css and 1-4 plain script files, no build step, no backend, no external resources, hash routes for screens) of about 14,000-19,000 characters in total, so cut anything that cannot be done well in that size. Name the files and what each one holds. Finished and polished beats ambitious and broken.") : PLANNER_SYSTEM}\n\nYou plan in the voice and taste of this builder, so the brief reflects its strengths:\n${spec.name}, ${spec.role}. ${spec.mutationThesis || ""}\n${persona}`,
       `The person's request, exactly as they typed it:\n"${casualRequest.slice(0, 1200)}"\n\nWrite the brief now.`,
       env,
       byok,
@@ -1525,6 +1561,7 @@ async function runDuelBuilder(args: {
   /** Run the brief-expansion step first (new app builds only). */
   planFirst: boolean;
   mode: "app" | "text";
+  project?: boolean;
   maxTokens: number;
   env: Env;
   byok?: { apiKey?: string; baseUrl?: string; model?: string };
@@ -1532,6 +1569,7 @@ async function runDuelBuilder(args: {
   emit?: ProgressEmit;
 }): Promise<BuilderOutcome> {
   const { idx, agentId, spec, casualRequest, makeUserPrompt, planFirst, mode, maxTokens, env, byok, t0, emit } = args;
+  const project = Boolean(args.project);
   const expectedChars = maxTokens * 3.3;
   const send = (stage: string, extra: Record<string, unknown> = {}) =>
     emit?.({
@@ -1548,7 +1586,7 @@ async function runDuelBuilder(args: {
     let plan: string | undefined;
     if (planFirst) {
       send("planning", { pct: 4 });
-      plan = (await planBrief(casualRequest, spec, env, byok)) || undefined;
+      plan = (await planBrief(casualRequest, spec, env, byok, project)) || undefined;
     }
     const userPrompt = makeUserPrompt(plan);
     send("writing", { pct: 8, chars: 0 });
@@ -1577,7 +1615,7 @@ async function runDuelBuilder(args: {
             spec.systemPrompt,
             `Here is the app you wrote. An automated check found these problems:\n${issues
               .map((x) => `- ${x}`)
-              .join("\n")}\n\nFix every problem. Keep everything that already works and keep every feature the user asked for. Return the COMPLETE corrected document.\n\nOriginal request and brief:\n${userPrompt.slice(0, 6000)}\n\nCurrent document:\n${current.html.slice(0, 15000)}`,
+              .join("\n")}\n\nFix every problem. Keep everything that already works and keep every feature the user asked for. ${project ? "Return ALL files again, complete, in the same `=== FILE: path ===` block format." : "Return the COMPLETE corrected document."}\n\nOriginal request and brief:\n${userPrompt.slice(0, 6000)}\n\nCurrent ${project ? "files" : "document"}:\n${(project ? toProjectText(current.html) : current.html).slice(0, 18000)}`,
             env,
             byok,
             { maxTokens, temperature: 0.25, preferCoder: true, pinned: true }
@@ -1762,6 +1800,7 @@ async function handleRunMission(
     const parentSigma = Number(parent.tsSigma) || 8.33;
     const parentElo = Number(parent.elo) || 1200;
     const previousAppCode = body.previousAppCode?.trim();
+    const project = body.format === "project" && body.mode === "app";
     const domain = (body.category || (mode === "app" ? "app-builder" : "general")).toLowerCase();
     const byok = {
       apiKey: body.byokApiKey,
@@ -1793,13 +1832,13 @@ async function handleRunMission(
 
     const buildPromptFor = (plan?: string) =>
       mode === "app" && previousAppCode
-        ? `Upgrade and evolve this existing winning web app based on the user's new instruction.\n\nUser Upgrade Instruction:\n${body.prompt!.trim()}\n\nCurrent Winning App HTML:\n${previousAppCode.slice(0, 14000)}\n\n${APP_OUTPUT_CONTRACT}`
+        ? `Upgrade and evolve this existing winning web app based on the user's new instruction.\n\nUser Upgrade Instruction:\n${body.prompt!.trim()}\n\nCurrent Winning App ${project ? "(all files)" : "HTML"}:\n${(project ? toProjectText(previousAppCode) : previousAppCode).slice(0, 16000)}\n\n${contractFor(project)}`
         : mode === "app"
-          ? `Build a complete, genuinely useful, beautiful, interactive single-file web application for this request, exactly as the person typed it:\n\n${body.prompt!.trim()}\n\n${
+          ? `Build a complete, genuinely useful, beautiful, interactive ${project ? "multi-file (html, css, js)" : "single-file"} web application for this request, exactly as the person typed it:\n\n${body.prompt!.trim()}\n\n${
               plan
                 ? `PRODUCT BRIEF (your own planning step expanded the request; build all of it, polished and working; where it ever conflicts with the person's own words, their words win):\n${plan}\n\n`
                 : ""
-            }${APP_OUTPUT_CONTRACT}`
+            }${contractFor(project)}`
           : body.prompt!.trim();
     const specialistUserPrompt = buildPromptFor();
 
@@ -1814,11 +1853,11 @@ async function handleRunMission(
               .join("\n")}`
           : "";
       const directSystem = `${parent.systemPrompt}${skillsAddon}${
-        mode === "app" ? `\n\n${APP_OUTPUT_CONTRACT}` : ""
+        mode === "app" ? `\n\n${contractFor(project)}` : ""
       }`;
       const directPlan =
         mode === "app" && !previousAppCode && !body.skipPlanning
-          ? await planBrief(body.prompt!.trim(), { name: parent.name, role: parent.role, systemPrompt: parent.systemPrompt }, env, byok)
+          ? await planBrief(body.prompt!.trim(), { name: parent.name, role: parent.role, systemPrompt: parent.systemPrompt }, env, byok, project)
           : null;
       const [missionBlobRaw, runDirect] = await Promise.all([
         publishToWalrus(
@@ -1943,7 +1982,8 @@ async function handleRunMission(
       mode,
       requestedClade,
       activeSkills,
-      gepaDiagnostics
+      gepaDiagnostics,
+      project
     );
 
     // 1. Run BOTH evolved builders AND publish anonymized DNA + encrypted mission to Walrus in parallel.
@@ -1964,6 +2004,7 @@ async function handleRunMission(
         makeUserPrompt: (plan) => buildPromptFor(plan),
         planFirst: mode === "app" && !previousAppCode && !body.skipPlanning,
         mode,
+        project,
         maxTokens: specialistMaxTokens,
         env,
         byok,
@@ -2518,6 +2559,7 @@ function cleanBounty(raw: unknown, existing?: Record<string, unknown> | null): R
   const HEX = /^0x[0-9a-fA-F]{1,130}$/;
   const ADDR = /^0x[0-9a-fA-F]{40}$/;
   if (typeof b.posterWallet === "string" && ADDR.test(b.posterWallet)) out.posterWallet = b.posterWallet;
+  if (b.format === "project") out.format = "project";
   const e = b.escrow as Record<string, unknown> | undefined;
   if (e && Number.isInteger(e.missionId) && typeof e.txHash === "string" && HEX.test(e.txHash)) {
     out.escrow = {

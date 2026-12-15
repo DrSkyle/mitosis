@@ -1,4 +1,5 @@
 import { ShareButton } from "./ShareButton";
+import { downloadProjectZip, isProject, splitProject } from "../lib/project";
 import { useEffect, useState } from "react";
 import { CellMark } from "./CellMark";
 
@@ -196,7 +197,7 @@ export function AppPreviewArena({
             }
             onClick={() => setViewMode("code")}
           >
-            Inspect HTML/JS
+            Inspect code
           </button>
         </div>
 
@@ -228,6 +229,17 @@ export function AppPreviewArena({
             >
               Download .html
             </button>
+            {isProject(selected.fullOutput || "") ? (
+              <button
+                type="button"
+                className="preset-btn"
+                onClick={() =>
+                  downloadProjectZip(selected.fullOutput || "", `mitosis-app-m${missionId}-${selected.agentName.toLowerCase()}`)
+                }
+              >
+                Download project (.zip)
+              </button>
+            ) : null}
             <ShareButton html={selected.fullOutput || ""} />
           </div>
         ) : null}
@@ -337,9 +349,26 @@ export function AppPreviewArena({
       ) : null}
 
       {viewMode === "code" && selected ? (
-        <pre className="app-code-view mono">
-          <code>{selected.fullOutput || ""}</code>
-        </pre>
+        isProject(selected.fullOutput || "") ? (
+          <>
+            <div className="file-list" aria-label="Project files">
+              {splitProject(selected.fullOutput || "").map((f) => (
+                <span key={f.path} className="file-chip">{f.path}</span>
+              ))}
+            </div>
+            <pre className="app-code-view mono">
+              <code>
+                {splitProject(selected.fullOutput || "")
+                  .map((f) => `/* ===== ${f.path} ===== */\n${f.content}`)
+                  .join("\n\n")}
+              </code>
+            </pre>
+          </>
+        ) : (
+          <pre className="app-code-view mono">
+            <code>{selected.fullOutput || ""}</code>
+          </pre>
+        )
       ) : null}
 
       {rubricChecks && rubricChecks.length > 0 && candidates.length >= 2 ? (

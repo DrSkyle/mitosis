@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Bounty } from "../lib/bounties";
 import { ShareButton } from "./ShareButton";
+import { downloadProjectZip, isProject, splitProject } from "../lib/project";
 
 const STATUS_LABEL: Record<Bounty["status"], string> = {
   open: "Open",
@@ -48,9 +49,10 @@ export function BountyBoard({
   postBusy: boolean;
   postError: string;
   onOpen: (id: string) => void;
-  onPost: (b: { title: string; brief: string; prizeUsdc: number; escrow: boolean }) => Promise<boolean>;
+  onPost: (b: { title: string; brief: string; prizeUsdc: number; escrow: boolean; format: "page" | "project" }) => Promise<boolean>;
 }) {
   const [escrow, setEscrow] = useState(true);
+  const [format, setFormat] = useState<"page" | "project">("page");
   const [filter, setFilter] = useState<"all" | Bounty["status"]>("all");
   const [posting, setPosting] = useState(false);
   const [title, setTitle] = useState("");
@@ -83,7 +85,7 @@ export function BountyBoard({
           onSubmit={(e) => {
             e.preventDefault();
             if (!canPost || postBusy) return;
-            void onPost({ title: title.trim(), brief: brief.trim(), prizeUsdc: prize, escrow: walletConnected && escrow }).then((ok) => {
+            void onPost({ title: title.trim(), brief: brief.trim(), prizeUsdc: prize, escrow: walletConnected && escrow, format }).then((ok) => {
               if (ok) {
                 setTitle("");
                 setBrief("");
@@ -106,6 +108,10 @@ export function BountyBoard({
               placeholder="Add books, mark them read, show how many I finished this year, and let me sort by rating."
             />
           </label>
+          <div className="bounty-prizes" role="group" aria-label="App type">
+            <button type="button" className={format === "page" ? "preset-btn preset-btn--active" : "preset-btn"} onClick={() => setFormat("page")}>Single page</button>
+            <button type="button" className={format === "project" ? "preset-btn preset-btn--active" : "preset-btn"} onClick={() => setFormat("project")}>Web app, several files</button>
+          </div>
           <div className="bounty-prizes" role="group" aria-label="Prize">
             {[0.05, 0.1, 0.25, 0.5].map((p) => (
               <button
@@ -295,7 +301,13 @@ export function BountyDetail({
                   window.open(u, "_blank", "noopener,noreferrer");
                   window.setTimeout(() => URL.revokeObjectURL(u), 60_000);
                 }}>Open full size</button>
-                <button type="button" className="preset-btn" onClick={() => onDownload(r.html, `${bounty.id}.html`)}>Download</button>
+                {isProject(r.html) ? (
+                  <button type="button" className="preset-btn" onClick={() => downloadProjectZip(r.html, bounty.id)}>
+                    Download project ({splitProject(r.html).length} files)
+                  </button>
+                ) : (
+                  <button type="button" className="preset-btn" onClick={() => onDownload(r.html, `${bounty.id}.html`)}>Download</button>
+                )}
                 <ShareButton html={r.html} knownUrl={r.shareUrl} />
                 <button type="button" className="preset-btn" onClick={() => onRemix(bounty)}>Post a follow-up</button>
               </div>

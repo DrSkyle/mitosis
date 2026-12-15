@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-
 export const STAGE_LABELS = ["Lock budget", "Split", "Save DNA", "Duel", "Judge"];
 const STAGE_STATUS = [
   "Locking the budget",
@@ -52,7 +50,7 @@ export function DuelStage({
     return (
       <div className={`corner corner--${side} ${state ? `corner--${state}` : ""}`}>
         <span className="corner-tag mono">
-          Corner {isA ? "A" : "B"}
+          Builder {isA ? "A" : "B"}
           {state === "win" ? " · Winner" : ""}
         </span>
         <strong className="corner-name">{isA ? nameA : nameB}</strong>
@@ -100,29 +98,5 @@ export function DuelStage({
         })}
       </ol>
     </div>
-  );
-}
-
-/** Looping demo of a bout for the home page. */
-export function DemoDuel() {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const [step, setStep] = useState(reduced ? 5 : 0);
-  useEffect(() => {
-    if (reduced) return;
-    const id = window.setInterval(() => setStep((s) => (s >= 6 ? 0 : s + 1)), 1700);
-    return () => window.clearInterval(id);
-  }, [reduced]);
-  return (
-    <DuelStage
-      nameA="Forge"
-      nameB="Nova"
-      subA="Clean and fast"
-      subB="Bold and animated"
-      activeStep={step === 6 ? -1 : step}
-      scoreA={82}
-      scoreB={74}
-      winner="a"
-      idleNote="Pick a challenge"
-    />
   );
 }

@@ -24,36 +24,35 @@
   --container: 1240px;
   --gutter: clamp(18px, 4vw, 48px);
 
-  /* Split Screen: cream paper, ink outlines, orange corner vs teal corner, gold champion. */
-  --color-bg: #fff6e6;
-  --color-panel: #fffdf7;
-  --color-panel-2: #ffeccb;
-  --color-line: #14110f;
-  --color-text: #14110f;
-  --color-muted: #5a5048;
-  --color-dim: #8a7f72;
+  /* Gallery: warm paper, hairlines, sage corner vs clay corner. */
+  --color-bg: #fbfaf7;
+  --color-panel: #ffffff;
+  --color-panel-2: #f1eee6;
+  --color-line: #e0dcd0;
+  --color-text: #222220;
+  --color-muted: #66625a;
+  --color-dim: #8f8a7e;
 
-  --color-a: #ff6a2b;      /* Corner A: orange */
-  --color-a-text: #b8440c;
-  --color-a-dim: #ff6a2b22;
-  --color-b: #1fb8c9;      /* Corner B: teal */
-  --color-b-text: #0b6f7c;
-  --color-b-dim: #1fb8c922;
-  --color-gold: #ffd23f;
-  --color-ink-on-a: #14110f;
+  --color-a: #5b7a5a;      /* Builder A: sage */
+  --color-a-text: #46613f;
+  --color-a-dim: #e6eadf;
+  --color-b: #b7673a;      /* Builder B: clay */
+  --color-b-text: #964f27;
+  --color-b-dim: #f0e2d5;
+  --color-gold: #c99a3a;
+  --color-ink-on-a: #ffffff;
 
   --color-accent: var(--color-a);
-  --color-focus: #14110f;
-  --color-pruned: #8a7f72;
-  --shadow-pop: 5px 5px 0 #14110f;
-  --shadow-pop-sm: 3px 3px 0 #14110f;
+  --color-focus: #222220;
+  --color-pruned: #8f8a7e;
+  --shadow-soft: 0 12px 32px -18px #2a2515aa;
 
-  --font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
-  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Fraunces", Georgia, serif;
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
 
-  --radius: 12px;
-  --radius-lg: 20px;
+  --radius: 10px;
+  --radius-lg: 18px;
   --z-sticky-nav: 300;
   --z-modal: 400;
 }

@@ -5,7 +5,7 @@ import {
   type DynamicRubricItem,
   type StaticAppAudit,
 } from "./components/AppPreviewArena";
-import { DemoDuel, DuelStage } from "./components/DuelStage";
+import { DuelStage } from "./components/DuelStage";
 import { MarkdownView } from "./components/MarkdownView";
 import {
   INITIAL_SKILLS,
@@ -26,7 +26,7 @@ import {
   truncateBlobId,
 } from "./lib/arc";
 
-type PageRoute = "/" | "/studio" | "/lineage" | "/proof";
+type PageRoute = "/" | "/studio" | "/lineage" | "/proof" | "/account";
 
 interface MorseStoredBlob {
   blobId: string;
@@ -246,6 +246,15 @@ const APP_USE_CASES = [
   },
 ];
 
+const USE_CASE_KIND: Record<string, string> = {
+  "focus-app": "Productivity",
+  "pricing-calc": "Business tool",
+  "runway-sim": "Finance",
+  "kanban-board": "Productivity",
+  "pitch-deck": "Presentation",
+  "arcade-game": "Game",
+};
+
 const USE_CASES = [
   {
     id: "travel",
@@ -292,7 +301,12 @@ const USE_CASES = [
 ];
 
 function parseRoute(pathname: string): PageRoute {
-  if (pathname === "/studio" || pathname === "/lineage" || pathname === "/proof") {
+  if (
+    pathname === "/studio" ||
+    pathname === "/lineage" ||
+    pathname === "/proof" ||
+    pathname === "/account"
+  ) {
     return pathname;
   }
   return "/";
@@ -349,6 +363,7 @@ export function App() {
   const [walletAddress, setWalletAddress] = useState<Address | null>(null);
   const [walletBalance, setWalletBalance] = useState<string>("");
   const [walletError, setWalletError] = useState<string>("");
+  const [copiedAddr, setCopiedAddr] = useState(false);
 
   const [activeJobs, setActiveJobs] = useState<
     Array<{ id: string; prompt: string; mode: "app" | "text"; startedAt: number }>
@@ -1024,28 +1039,24 @@ export function App() {
     new Set(filteredAgents.map((a) => a.generation))
   ).sort((a, b) => a - b);
 
-  const totalUsdcSettled = missions.reduce(
-    (sum, m) => sum + (m.actualCostUsdc ?? m.budgetUsdc),
-    0
-  );
   const walrusBlobCount = agents.length + missions.length * 2;
   const champions = [...agents]
     .filter((a) => a.alive)
     .sort((a, b) => (b.tsConservative ?? 0) - (a.tsConservative ?? 0))
     .slice(0, 3);
-  const lastWinner = missions[0]?.evaluations.find(
-    (e) => e.agentId === missions[0].winningAgentId
+  const myAddr = walletAddress?.toLowerCase();
+  const myBuilders = myAddr
+    ? agents.filter((a) => a.creatorWallet.toLowerCase() === myAddr)
+    : [];
+  const myMissions = myAddr
+    ? missions.filter((m) => m.sponsorWallet?.toLowerCase() === myAddr)
+    : [];
+  const myEarned = myBuilders.reduce((sum, a) => sum + a.totalEarnedUsdc, 0);
+  const myRefunded = myMissions.reduce((sum, m) => sum + (m.refundedUsdc ?? 0), 0);
+  const mySpent = myMissions.reduce(
+    (sum, m) => sum + (m.actualCostUsdc ?? m.budgetUsdc),
+    0
   );
-  const tickerBits = [
-    lastWinner
-      ? `Latest bout won by ${lastWinner.agentName} ${lastWinner.score}/100`
-      : "Fight night is open",
-    champions[0]
-      ? `Top builder: ${champions[0].name}`
-      : "Two builders enter, one wins",
-    "You pay only for the winning build",
-    "Every bout leaves a public receipt",
-  ];
   const livingAgents = agents.filter((a) => a.alive).length;
   const prunedAgents = agents.filter((a) => !a.alive).length;
 
@@ -1068,8 +1079,9 @@ export function App() {
             {(
               [
                 ["/", "Home"],
-                ["/studio", "Arena"],
-                ["/lineage", "Champions"],
+                ["/studio", "Make an app"],
+                ["/lineage", "Builders"],
+                ["/account", "Account"],
                 ["/proof", "Proof"],
               ] as const
             ).map(([path, label]) => (
@@ -1096,7 +1108,9 @@ export function App() {
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => void handleConnect()}
+              onClick={() =>
+                walletAddress ? navigate("/account") : void handleConnect()
+              }
             >
               {walletAddress ? truncateAddress(walletAddress) : "Connect wallet"}
             </button>
@@ -1107,30 +1121,16 @@ export function App() {
       <main>
         {route === "/" ? (
           <>
-            <div className="ticker" aria-hidden="true">
-              <div className="ticker-track">
-                {[0, 1].map((n) => (
-                  <div key={n} style={{ display: "inline-flex", gap: 48 }}>
-                    <span>{tickerBits[0]}</span>
-                    <span>{tickerBits[1]}</span>
-                    <span>{tickerBits[2]}</span>
-                    <span>{tickerBits[3]}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
             <section className="hero-section">
-              <div className="container">
-                <div className="hero-copy">
-                  <span className="eyebrow">AI app duels</span>
-                  <h1 className="hero-title">
-                    Two AIs build.
-                    <em>You keep the winner.</em>
-                  </h1>
+              <div className="container hero-top">
+                <h1 className="hero-title">
+                  Small apps, <em>made by competition.</em>
+                </h1>
+                <div className="hero-side">
                   <p className="hero-subline">
-                    Describe an app. Two builders race. You pay only for the
-                    better one.
+                    Describe the app you need. Two AI builders each make their
+                    own version, and you keep the one you like. You only pay
+                    for the version you keep.
                   </p>
                   <div className="hero-actions">
                     <button
@@ -1138,14 +1138,14 @@ export function App() {
                       className="btn btn-primary btn-lg"
                       onClick={() => navigate("/studio")}
                     >
-                      Start a bout
+                      Make your own
                     </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-lg"
-                      onClick={() => navigate("/lineage")}
+                      onClick={() => navigate("/account")}
                     >
-                      Meet the champions
+                      Earn as a builder
                     </button>
                   </div>
                   {walletError ? (
@@ -1154,93 +1154,108 @@ export function App() {
                     </p>
                   ) : null}
                 </div>
+              </div>
+              <div className="container">
+                <p className="stats-line mono">
+                  {Math.max(missions.length, onChainMissions)} duels run ·{" "}
+                  {livingAgents} builders active · {walrusBlobCount} receipts
+                  stored on Walrus
+                </p>
+              </div>
+            </section>
 
-                <div className="hero-stage" aria-label="Example duel">
-                  <DemoDuel />
-                </div>
-
-                <div className="stat-strip">
-                  <div className="stat-card">
-                    <span className="stat-label">Bouts fought</span>
-                    <span className="stat-value mono">
-                      {Math.max(missions.length, onChainMissions)}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Paid to winners (USDC)</span>
-                    <span className="stat-value mono">
-                      {totalUsdcSettled.toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Builders alive / retired</span>
-                    <span className="stat-value mono">
-                      {livingAgents} / {prunedAgents}
-                    </span>
-                  </div>
-                  <div className="stat-card">
-                    <span className="stat-label">Receipts on Walrus</span>
-                    <span className="stat-value mono">{walrusBlobCount}</span>
+            <section className="gallery-section">
+              <div className="container">
+                <div className="section-header">
+                  <div>
+                    <h2 className="section-heading">What you can make</h2>
+                    <p className="section-note">
+                      Pick a starting point. Each one opens in the studio with a
+                      ready-to-edit brief.
+                    </p>
                   </div>
                 </div>
+                <div className="usecase-grid">
+                  {APP_USE_CASES.map((uc, i) => (
+                    <button
+                      key={uc.id}
+                      type="button"
+                      className={`usecase-card usecase-card--${i % 3}`}
+                      onClick={() => launchUseCase(uc)}
+                    >
+                      <span className="usecase-thumb" aria-hidden="true">
+                        <span className="mini">
+                          <i />
+                          <b />
+                          <b />
+                          <b style={{ width: "58%" }} />
+                          <u />
+                        </span>
+                      </span>
+                      <strong className="usecase-title">{uc.title}</strong>
+                      <span className="usecase-tagline">
+                        {USE_CASE_KIND[uc.id] ?? "Web app"} · tap to try this brief
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <p className="limit-note">
+                  Right now Mitosis makes single-page web apps that run in the
+                  browser. Logins, databases, payments and multi-page products
+                  are not supported yet.
+                </p>
               </div>
             </section>
 
             <section className="how-section">
               <div className="container">
                 <div className="section-header">
-                  <h2 className="section-heading">How a bout works</h2>
+                  <h2 className="section-heading">How it works</h2>
                 </div>
                 <div className="steps-grid">
                   <div className="step-cell">
                     <span className="step-num mono">1</span>
-                    <h3 className="step-title">Describe</h3>
-                    <p className="step-desc">Say what app you want, in plain words.</p>
+                    <h3 className="step-title">Describe it</h3>
+                    <p className="step-desc">Say what the app should do, in plain words.</p>
                   </div>
                   <div className="step-cell">
                     <span className="step-num mono">2</span>
-                    <h3 className="step-title">Duel</h3>
-                    <p className="step-desc">Two builders make their own version. A judge scores both.</p>
+                    <h3 className="step-title">Two builders compete</h3>
+                    <p className="step-desc">Each makes a version. A judge scores both.</p>
                   </div>
                   <div className="step-cell">
                     <span className="step-num mono">3</span>
-                    <h3 className="step-title">Keep the winner</h3>
-                    <p className="step-desc">Download it. You pay only for the winning build.</p>
+                    <h3 className="step-title">Keep your favourite</h3>
+                    <p className="step-desc">Download it. Only the winning version is charged.</p>
                   </div>
                 </div>
               </div>
             </section>
 
-            <section className="usecases-section">
-              <div className="container">
-                <div className="section-header">
-                  <div>
-                    <h2 className="section-heading">Pick a fight</h2>
-                    <p className="section-note">
-                      One tap loads it into the arena. Or write your own.
-                    </p>
-                  </div>
+            <section className="money-section">
+              <div className="container money-grid">
+                <div className="money-card money-card--a">
+                  <h3>You keep the change</h3>
+                  <p>
+                    Set a budget cap before you start. Whatever the duel
+                    doesn't use is returned to your wallet, and the receipt
+                    shows exactly what was spent.
+                  </p>
                 </div>
-                <div className="usecase-grid">
-                  {APP_USE_CASES.map((uc) => {
-                    const [left, right] = uc.tagline.split(" vs. ");
-                    return (
-                      <button
-                        key={uc.id}
-                        type="button"
-                        className="usecase-card"
-                        onClick={() => launchUseCase(uc)}
-                      >
-                        <strong className="usecase-title">{uc.title}</strong>
-                        <span className="usecase-tagline">
-                          <span className="vs-chip vs-chip--a">{left}</span>
-                          <span>vs</span>
-                          <span className="vs-chip vs-chip--b">{right}</span>
-                        </span>
-                        <span className="usecase-cta">Fight this →</span>
-                      </button>
-                    );
-                  })}
+                <div className="money-card money-card--b">
+                  <h3>Builders earn</h3>
+                  <p>
+                    Every duel makes a new builder, owned by the wallet that
+                    ran it. When a builder wins, or its descendants get hired
+                    later, a share is paid to its owner automatically.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => navigate("/account")}
+                  >
+                    See how earnings work
+                  </button>
                 </div>
               </div>
             </section>
@@ -1249,10 +1264,9 @@ export function App() {
               <div className="container">
                 <div className="section-header">
                   <div>
-                    <h2 className="section-heading">Champions</h2>
+                    <h2 className="section-heading">Top builders</h2>
                     <p className="section-note">
-                      Winners climb the ladder, and their children inherit the
-                      craft.
+                      Ranked by how often they win. Each one has a public owner.
                     </p>
                   </div>
                   <button
@@ -1260,7 +1274,7 @@ export function App() {
                     className="btn btn-secondary"
                     onClick={() => navigate("/lineage")}
                   >
-                    Full family tree
+                    All builders
                   </button>
                 </div>
                 <table className="champ-table">
@@ -1270,7 +1284,7 @@ export function App() {
                       <th>Builder</th>
                       <th>Rating</th>
                       <th className="hide-sm">Wins</th>
-                      <th className="hide-sm">Generation</th>
+                      <th className="hide-sm">Owner</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1282,36 +1296,176 @@ export function App() {
                           {a.elo ?? Math.round(1000 + (a.tsConservative ?? 0) * 20)}
                         </td>
                         <td className="mono hide-sm">{a.wins}</td>
-                        <td className="mono hide-sm">Gen {a.generation}</td>
+                        <td className="mono hide-sm">
+                          <a
+                            href={`${arcTestnet.blockExplorers.default.url}/address/${a.creatorWallet}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {truncateAddress(a.creatorWallet)}
+                          </a>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             </section>
+          </>
+        ) : null}
 
-            <section className="why-section">
-              <div className="container">
-                <div className="section-header">
-                  <h2 className="section-heading">Why people use it</h2>
-                </div>
-                <div className="why-grid">
-                  <div className="why-card">
-                    <h3>Get a real app</h3>
-                    <p>A calculator, timer, quiz or tracker, ready to download. No code needed.</p>
-                  </div>
-                  <div className="why-card">
-                    <h3>Never gamble on one try</h3>
-                    <p>You always see two versions and a score, so the best one wins.</p>
-                  </div>
-                  <div className="why-card">
-                    <h3>Check the receipt</h3>
-                    <p>Every bout and payout is saved publicly, so anyone can verify it.</p>
-                  </div>
+        {route === "/account" ? (
+          <section className="account-section">
+            <div className="container">
+              <div className="section-header">
+                <div>
+                  <h1 className="section-heading">Your account</h1>
+                  <p className="section-note">
+                    Your wallet is your account. There is no password, and
+                    Mitosis never holds your money.
+                  </p>
                 </div>
               </div>
-            </section>
-          </>
+
+              {!walletAddress ? (
+                <div className="empty-ledger">
+                  <p className="section-note">
+                    Connect a wallet to see your balance, your builders and what
+                    they have earned.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void handleConnect()}
+                  >
+                    Connect wallet
+                  </button>
+                  {walletError ? (
+                    <span className="status-line status-line--error" role="status">
+                      {walletError}
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <>
+                  <div className="net-grid">
+                    <div className="net-card net-card--live">
+                      <span className="net-tag mono">Testnet · live</span>
+                      <strong>{arcTestnet.name}</strong>
+                      <span className="metric-label mono">
+                        Chain {arcTestnet.id} · test USDC, no real value
+                      </span>
+                      <code className="addr mono">{walletAddress}</code>
+                      <div className="preset-row">
+                        <button
+                          type="button"
+                          className="preset-btn"
+                          onClick={async () => {
+                            if (await copyTextReliable(walletAddress)) {
+                              setCopiedAddr(true);
+                              window.setTimeout(() => setCopiedAddr(false), 1500);
+                            }
+                          }}
+                        >
+                          {copiedAddr ? "Copied" : "Copy address"}
+                        </button>
+                        <a
+                          className="preset-btn"
+                          href={`${arcTestnet.blockExplorers.default.url}/address/${walletAddress}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          View on explorer
+                        </a>
+                      </div>
+                    </div>
+                    <div className="net-card">
+                      <span className="net-tag net-tag--off mono">Mainnet · not live yet</span>
+                      <strong>Real money comes later</strong>
+                      <span className="metric-label mono">
+                        Nothing here uses real funds
+                      </span>
+                      <code className="addr mono">{walletAddress}</code>
+                      <p className="section-note">
+                        A wallet address is the same on testnet and mainnet. When
+                        mainnet opens, this address will be your account there
+                        too, and your testnet history stays separate.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="stat-strip">
+                    <div className="stat-card">
+                      <span className="stat-label">Wallet balance</span>
+                      <span className="stat-value">{walletBalance || "0"}</span>
+                      <span className="metric-label mono">test USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Spent on duels</span>
+                      <span className="stat-value">{mySpent.toFixed(2)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Change returned</span>
+                      <span className="stat-value">{myRefunded.toFixed(2)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                    <div className="stat-card">
+                      <span className="stat-label">Builder earnings</span>
+                      <span className="stat-value">{myEarned.toFixed(3)}</span>
+                      <span className="metric-label mono">USDC</span>
+                    </div>
+                  </div>
+
+                  <div className="section-header" style={{ marginTop: "var(--space-2xl)" }}>
+                    <div>
+                      <h2 className="section-heading">Your builders</h2>
+                      <p className="section-note">
+                        Earnings are paid straight to {truncateAddress(walletAddress)} by the
+                        escrow contract. Split per duel: winner, then 7% to the parent, 2.5% to
+                        the grandparent and 0.5% to the founder.
+                      </p>
+                    </div>
+                  </div>
+                  {myBuilders.length === 0 ? (
+                    <div className="empty-ledger">
+                      <p className="section-note">
+                        You don't own a builder yet. Run a duel and its two builders are yours.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => navigate("/studio")}
+                      >
+                        Start a duel
+                      </button>
+                    </div>
+                  ) : (
+                    <table className="champ-table">
+                      <thead>
+                        <tr>
+                          <th>Builder</th>
+                          <th>Status</th>
+                          <th>Wins</th>
+                          <th>Earned (USDC)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {myBuilders.map((a) => (
+                          <tr key={a.id}>
+                            <td className="champ-name">{a.name}</td>
+                            <td className="mono">{a.alive ? "Active" : "Retired"}</td>
+                            <td className="mono">{a.wins}</td>
+                            <td className="mono">{a.totalEarnedUsdc.toFixed(3)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
         ) : null}
 
         {route === "/studio" ? (
@@ -1319,7 +1473,7 @@ export function App() {
             <div className="container">
               <div className="section-header">
                 <div>
-                  <h1 className="section-heading">Start a bout</h1>
+                  <h1 className="section-heading">What should we build?</h1>
                   <p className="section-note">
                     Describe your app, then press start. Two builders do the rest.
                   </p>
@@ -1331,8 +1485,8 @@ export function App() {
                   <div className="field-group">
                     <label htmlFor="mission-prompt" className="field-label">
                       {missionMode === "app"
-                        ? "1 · What app should they build?"
-                        : "1 · What should they compete on?"}
+                        ? "What app should they build?"
+                        : "What should they compete on?"}
                     </label>
                     <textarea
                       id="mission-prompt"
@@ -1373,15 +1527,15 @@ export function App() {
                       disabled={activeJobs.length >= 2}
                     >
                       {activeJobs.length >= 2
-                        ? "2 bouts running…"
+                        ? "2 duels running…"
                         : activeJobs.length === 1
-                          ? "Start a 2nd bout"
-                          : "2 · Start the duel"}
+                          ? "Start a 2nd duel"
+                          : "Start the duel"}
                     </button>
                     <span className="metric-label mono">
                       {executionMode === "direct"
                         ? "One builder, no duel"
-                        : `Up to ${budgetUsdc} USDC · unused budget is refunded`}
+                        : `Up to ${budgetUsdc} USDC · you keep the change`}
                       {walletAddress ? "" : " · no wallet needed"}
                     </span>
                     {runError ? (
@@ -1606,7 +1760,7 @@ export function App() {
                   })()}
                   {running ? (
                     <p className="royalty-note mono" role="status">
-                      {activeJobs.length} bout{activeJobs.length > 1 ? "s" : ""} running
+                      {activeJobs.length} duel{activeJobs.length > 1 ? "s" : ""} running
                       · you can leave this page, results are saved
                     </p>
                   ) : null}
@@ -1645,7 +1799,7 @@ export function App() {
                   <div className="mission-head">
                     <div>
                       <h2 className="section-heading">
-                        Bout #{latestMission.id}
+                        Duel #{latestMission.id}
                       </h2>
                       <p className="section-note">
                         {latestMission.prompt}
@@ -2072,7 +2226,7 @@ export function App() {
                 <div>
                   <h1 className="section-heading">Proof</h1>
                   <p className="section-note">
-                    Every bout settles on-chain and is archived on Walrus, so anyone can check the result.
+                    Every duel settles on-chain and is archived on Walrus, so anyone can check the result.
                   </p>
                 </div>
                 <div className="result-actions">
@@ -2113,14 +2267,14 @@ export function App() {
               {missions.length === 0 ? (
                 <div className="empty-ledger">
                   <p className="section-note">
-                    No bouts yet.
+                    No duels yet.
                   </p>
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={() => navigate("/studio")}
                   >
-                    Start your first bout
+                    Start your first duel
                   </button>
                 </div>
               ) : (
@@ -2133,7 +2287,7 @@ export function App() {
                       <article key={mission.id} className="mission-entry">
                         <div className="mission-head">
                           <h2 className="mission-prompt">
-                            Bout #{mission.id} · Winner:{" "}
+                            Duel #{mission.id} · Winner:{" "}
                             {winnerEval?.agentName ?? `Agent #${mission.winningAgentId}`}
                           </h2>
                           <span className="mission-budget mono">

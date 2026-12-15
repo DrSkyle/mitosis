@@ -3,11 +3,11 @@ import { publishApp } from "../lib/share";
 
 const cache = new Map<string, string>();
 
-export function ShareButton({ html, className = "preset-btn" }: { html: string; className?: string }) {
+export function ShareButton({ html, className = "preset-btn", knownUrl }: { html: string; className?: string; knownUrl?: string }) {
   const [state, setState] = useState<"idle" | "busy" | "done" | "err">(
-    cache.has(html) ? "done" : "idle"
+    cache.has(html) || knownUrl ? "done" : "idle"
   );
-  const [url, setUrl] = useState(cache.get(html) ?? "");
+  const [url, setUrl] = useState(cache.get(html) ?? knownUrl ?? "");
   const [msg, setMsg] = useState("");
 
   const go = async () => {

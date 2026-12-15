@@ -685,3 +685,33 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .myapp-title { font-size: var(--text-lg); }
 .myapp-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .myapps-empty { margin-top: var(--space-xl); padding: var(--space-xl); border: 1px dashed var(--color-line); border-radius: var(--radius-lg); display: grid; gap: var(--space-md); justify-items: start; }
+
+/* Bounty board */
+.bounty-page { padding-top: var(--space-xl); padding-bottom: var(--space-2xl); display: grid; gap: var(--space-md); align-content: start; }
+.bounty-head { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--space-lg); flex-wrap: wrap; }
+.bounty-note { color: var(--color-muted); font-size: var(--text-sm); }
+.bounty-form { display: grid; gap: var(--space-md); padding: var(--space-lg); border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-panel); max-width: 640px; }
+.bounty-form label { display: grid; gap: 6px; }
+.bounty-form input, .bounty-form textarea { font: inherit; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius); background: var(--color-bg); color: var(--color-text); }
+.bounty-prizes, .bounty-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.bounty-card { display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-panel); cursor: pointer; transition: transform var(--dur-short) var(--ease-out), box-shadow var(--dur-short) var(--ease-out); }
+.bounty-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-soft); }
+.bounty-card .preset-btn { align-self: flex-start; }
+.bounty-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.bounty-brief-short { color: var(--color-muted); font-size: var(--text-sm); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.bounty-prize { font-size: var(--text-sm); }
+.bounty-prize strong { font-family: var(--font-display); font-size: var(--text-lg); }
+.bounty-testnet { color: var(--color-dim); font-size: var(--text-xs); margin-left: 4px; }
+.bounty-status { display: inline-block; font-size: var(--text-xs); padding: 3px 10px; border-radius: 999px; background: var(--color-panel-2); color: var(--color-muted); }
+.bounty-status--open { background: var(--color-a-dim); color: var(--color-a-text); }
+.bounty-status--running { background: var(--color-b-dim); color: var(--color-b-text); }
+.bounty-status--awarded { background: var(--color-text); color: var(--color-bg); }
+.bounty-steps { list-style: none; display: flex; gap: 8px; padding: 0; flex-wrap: wrap; }
+.bounty-step { font-size: var(--text-sm); padding: 6px 14px; border-radius: 999px; border: 1px solid var(--color-line); color: var(--color-dim); }
+.bounty-step--on { background: var(--color-a-dim); border-color: transparent; color: var(--color-a-text); }
+.bounty-detail-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--space-xl); align-items: start; }
+.bounty-detail-grid > div { display: grid; gap: var(--space-md); align-content: start; }
+.bounty-sub { font-size: var(--text-lg); }
+.bounty-brief { font-size: var(--text-md); line-height: 1.6; white-space: pre-wrap; }
+@media (max-width: 800px) { .bounty-detail-grid { grid-template-columns: 1fr; } }
+.bounty-page > .preset-btn { justify-self: start; }

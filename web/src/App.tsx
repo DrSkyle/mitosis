@@ -1,3 +1,13 @@
+import { BountyBoard, BountyDetail } from "./components/Bounties";
+import {
+  EXAMPLE_BOUNTIES,
+  bountyIdFromPath,
+  fetchSharedBounties,
+  newBountyId,
+  pushSharedBounty,
+  type Bounty,
+} from "./lib/bounties";
+import { publishApp } from "./lib/share";
 import { MyApps, type LibraryApp } from "./components/MyApps";
 import { useEffect, useRef, useState } from "react";
 import { createPublicClient, formatEther, http, isAddress, type Address } from "viem";
@@ -35,7 +45,7 @@ import {
 } from "./lib/arc";
 import { BUILDER_EXPECTATIONS, STARTER_TEMPLATES } from "./lib/starterTemplates";
 
-type PageRoute = "/" | "/studio" | "/apps" | "/lineage" | "/proof" | "/account";
+type PageRoute = "/" | "/studio" | "/bounties" | "/apps" | "/lineage" | "/proof" | "/account";
 
 interface MorseStoredBlob {
   blobId: string;
@@ -342,6 +352,7 @@ const USE_CASES = [
 ];
 
 function parseRoute(pathname: string): PageRoute {
+  if (pathname === "/bounties" || pathname.startsWith("/bounties/")) return "/bounties";
   if (
     pathname === "/studio" ||
     pathname === "/apps" ||
@@ -381,6 +392,12 @@ export function App() {
   const initial = loadSavedState();
   const [agents, setAgents] = useState<AgentNode[]>(initial.agents);
   const [missions, setMissions] = useState<MissionRecord[]>(initial.missions);
+  const [bounties, setBounties] = useState<Bounty[]>(EXAMPLE_BOUNTIES);
+  const [boardShared, setBoardShared] = useState(false);
+  const [bountyId, setBountyId] = useState<string | null>(() =>
+    bountyIdFromPath(window.location.pathname)
+  );
+  const [bountyError, setBountyError] = useState("");
   const [onChainMissions, setOnChainMissions] = useState<number>(0);
 
   const [missionMode, setMissionMode] = useState<"app" | "text">("app");
@@ -447,6 +464,7 @@ export function App() {
   const [activeMissionId, setActiveMissionId] = useState<number | null>(null);
   const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
   const hydratedRef = useRef(false);
+  const bountiesReadyRef = useRef(false);
   const nextIdsRef = useRef({
     agentId: initial.agents.length + 1,
     missionId: initial.missions.length + 1,
@@ -468,10 +486,43 @@ export function App() {
   };
 
   useEffect(() => {
-    const onPop = () => setRoute(parseRoute(window.location.pathname));
+    const onPop = () => {
+      setRoute(parseRoute(window.location.pathname));
+      setBountyId(bountyIdFromPath(window.location.pathname));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [local, remote] = await Promise.all([
+        idbGet<Bounty[]>("bounties_v1"),
+        fetchSharedBounties(),
+      ]);
+      if (cancelled) return;
+      const byId = new Map<string, Bounty>();
+      for (const b of EXAMPLE_BOUNTIES) byId.set(b.id, b);
+      for (const b of local ?? []) byId.set(b.id, b);
+      for (const b of remote.bounties) byId.set(b.id, b);
+      setBoardShared(remote.shared);
+      // A bounty left "running" by a closed tab can be run again.
+      setBounties(
+        Array.from(byId.values()).map((b) =>
+          b.status === "running" ? { ...b, status: "open" as const } : b
+        )
+      );
+      bountiesReadyRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (bountiesReadyRef.current) void idbSet("bounties_v1", bounties);
+  }, [bounties]);
 
   // Hydrate full lineage, missions (including full HTML apps), skills, and UI draft from IndexedDB
   useEffect(() => {
@@ -952,13 +1003,82 @@ export function App() {
           })
         );
       }
+      return m;
     } catch (err) {
       if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
       setActiveStep(-1);
+      return undefined;
     } finally {
       setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
     }
+  };
+
+  const updateBounty = (id: string, patch: Partial<Bounty>) =>
+    setBounties((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+
+  const openBounty = (id: string | null) => {
+    window.history.pushState({}, "", id ? `/bounties/${id}` : "/bounties");
+    setRoute("/bounties");
+    setBountyId(id);
+    setBountyError("");
+    window.scrollTo({ top: 0 });
+  };
+
+  const postBounty = (input: { title: string; brief: string; prizeUsdc: number }) => {
+    const b: Bounty = {
+      id: newBountyId(),
+      ...input,
+      poster: walletAddress ? truncateAddress(walletAddress) : "a visitor",
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    setBounties((prev) => [b, ...prev]);
+    void pushSharedBounty(b);
+    openBounty(b.id);
+  };
+
+  const runBounty = async (id: string) => {
+    const b = bounties.find((x) => x.id === id);
+    if (!b || b.status !== "open") return;
+    setBountyError("");
+    updateBounty(id, { status: "running" });
+    setMissionMode("app");
+    const m = await executeMission({
+      overridePrompt: `${b.title}. ${b.brief}`,
+      overrideMode: "app",
+      overrideExecutionMode: "mutate",
+    });
+    const win = m?.evaluations.find((e) => e.agentId === m.winningAgentId);
+    const html = win?.fullOutput || m?.deliverableMarkdown || "";
+    if (!m || !win || !html) {
+      updateBounty(id, { status: "open" });
+      setBountyError("The competition did not produce a result, so the bounty is still open. Try again.");
+      return;
+    }
+    // Pay the prize as test credit to the winning builder's ledger. Not a real transfer.
+    setAgents((prev) =>
+      prev.map((a) =>
+        a.id === m.winningAgentId
+          ? { ...a, totalEarnedUsdc: Number((a.totalEarnedUsdc + b.prizeUsdc).toFixed(6)) }
+          : a
+      )
+    );
+    let shareUrl: string | undefined;
+    try {
+      shareUrl = await publishApp(html);
+    } catch {
+      shareUrl = undefined;
+    }
+    const done: Bounty = {
+      ...b,
+      status: "awarded",
+      awardedAt: new Date().toISOString(),
+      result: { html, score: win.score, builder: win.agentName, missionId: m.id, shareUrl },
+    };
+    updateBounty(id, done);
+    void pushSharedBounty(done);
+    setDuelView("closed");
   };
 
   const handleRunMission = async (event: React.FormEvent) => {
@@ -1262,6 +1382,7 @@ export function App() {
               [
                 ["/", "Home"],
                 ["/studio", "Make an app"],
+                ["/bounties", "Bounties"],
                 ["/apps", "Your apps"],
                 ["/lineage", "Builders"],
                 ["/account", "Account"],
@@ -1326,9 +1447,9 @@ export function App() {
                     <button
                       type="button"
                       className="btn btn-secondary btn-lg"
-                      onClick={() => navigate("/account")}
+                      onClick={() => navigate("/bounties")}
                     >
-                      Earn as a builder
+                      Browse bounties
                     </button>
                   </div>
                   {walletError ? (
@@ -2383,6 +2504,35 @@ export function App() {
               ) : null}
             </div>
           </section>
+        ) : null}
+
+        {route === "/bounties" ? (
+          bountyId ? (
+            <BountyDetail
+              bounty={bounties.find((b) => b.id === bountyId) ?? null}
+              busy={running}
+              error={bountyError}
+              onRun={(id) => void runBounty(id)}
+              onBack={() => openBounty(null)}
+              onDownload={handleDownloadHtml}
+              onRemix={(b) => {
+                setBountyError("");
+                openBounty(null);
+                postBounty({
+                  title: `${b.title} (follow-up)`,
+                  brief: `${b.brief}\n\nImprove on the previous winner: make it clearer and fix anything that felt rough.`,
+                  prizeUsdc: b.prizeUsdc,
+                });
+              }}
+            />
+          ) : (
+            <BountyBoard
+              bounties={bounties}
+              shared={boardShared}
+              onOpen={(id) => openBounty(id)}
+              onPost={postBounty}
+            />
+          )
         ) : null}
 
         {route === "/apps" ? (

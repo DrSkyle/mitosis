@@ -24,6 +24,14 @@ interface Env {
   LLM_BASE_URL?: string;
   LLM_MODEL?: string;
   LLM_TIMEOUT_MS?: string;
+  /** Optional KV namespace. When bound, the bounty board is shared between visitors. */
+  BOUNTIES?: KVNamespaceLike;
+}
+
+interface KVNamespaceLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  list(opts: { prefix: string; limit?: number }): Promise<{ keys: { name: string }[] }>;
 }
 
 interface SkillGeneInput {
@@ -2486,6 +2494,63 @@ async function handleServeApp(id: string, env: Env): Promise<Response> {
   });
 }
 
+// ---- Shared bounty board (optional) ---------------------------------------
+// Needs a KV namespace bound as BOUNTIES. Without it the board is local to each
+// browser and these endpoints answer {shared:false}. Results are submitted by the
+// browser that ran the competition and are not independently verified.
+const BOUNTY_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+function cleanBounty(raw: unknown, existing?: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = raw as Record<string, unknown>;
+  const id = typeof b.id === "string" ? b.id : "";
+  const title = typeof b.title === "string" ? b.title.trim().slice(0, 80) : "";
+  const brief = typeof b.brief === "string" ? b.brief.trim().slice(0, 1200) : "";
+  const prize = Number(b.prizeUsdc);
+  if (!BOUNTY_ID_RE.test(id) || title.length < 3 || brief.length < 20) return null;
+  if (!Number.isFinite(prize) || prize <= 0 || prize > 5) return null;
+  const out: Record<string, unknown> = {
+    id, title, brief, prizeUsdc: prize,
+    poster: typeof b.poster === "string" ? b.poster.slice(0, 60) : "a visitor",
+    status: "open",
+    createdAt: typeof b.createdAt === "string" ? b.createdAt : new Date().toISOString(),
+  };
+  if (existing && existing.status === "awarded") return existing; // awarded is final
+  const r = b.result as Record<string, unknown> | undefined;
+  if (b.status === "awarded" && r && typeof r.html === "string" && r.html.length < SHARE_MAX_BYTES) {
+    out.status = "awarded";
+    out.awardedAt = typeof b.awardedAt === "string" ? b.awardedAt : new Date().toISOString();
+    out.result = {
+      html: r.html,
+      score: Math.max(0, Math.min(100, Number(r.score) || 0)),
+      builder: typeof r.builder === "string" ? r.builder.slice(0, 60) : "Builder",
+      missionId: Number(r.missionId) || 0,
+      shareUrl: typeof r.shareUrl === "string" && r.shareUrl.startsWith("https://") ? r.shareUrl : undefined,
+    };
+  }
+  return out;
+}
+
+async function handleBounties(request: Request, env: Env): Promise<Response> {
+  const kv = env.BOUNTIES;
+  if (!kv) return Response.json({ shared: false, bounties: [] });
+  if (request.method === "GET") {
+    const { keys } = await kv.list({ prefix: "b:", limit: 60 });
+    const rows = await Promise.all(keys.map((k) => kv.get(k.name)));
+    const bounties = rows.flatMap((r) => { try { return r ? [JSON.parse(r)] : []; } catch { return []; } });
+    bounties.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return Response.json({ shared: true, bounties });
+  }
+  let body: unknown;
+  try { body = await request.json(); } catch { return Response.json({ error: "Bad JSON" }, { status: 400 }); }
+  const id = (body as { id?: string } | null)?.id;
+  const prev = typeof id === "string" && BOUNTY_ID_RE.test(id) ? await kv.get(`b:${id}`) : null;
+  const clean = cleanBounty(body, prev ? (JSON.parse(prev) as Record<string, unknown>) : null);
+  if (!clean) return Response.json({ error: "Invalid bounty" }, { status: 400 });
+  await kv.put(`b:${clean.id as string}`, JSON.stringify(clean));
+  return Response.json({ shared: true, bounty: clean });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -2545,6 +2610,10 @@ export default {
         url.searchParams.get("stream") === "1" ||
         (request.headers.get("accept") || "").includes("text/event-stream");
       return wantsStream ? streamMission(request, env) : handleRunMission(request, env);
+    }
+
+    if (url.pathname === "/api/bounties" && (request.method === "GET" || request.method === "POST")) {
+      return handleBounties(request, env);
     }
 
     if (url.pathname === "/api/apps" && request.method === "POST") {

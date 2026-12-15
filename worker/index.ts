@@ -63,6 +63,8 @@ interface RunRequestBody {
   budgetUsdc: number;
   sponsorWallet?: string;
   arcFundingTxHash?: string;
+  /** Test control: build from the raw request with no brief-expansion step. */
+  skipPlanning?: boolean;
   byokApiKey?: string;
   byokBaseUrl?: string;
   byokModel?: string;
@@ -1807,7 +1809,7 @@ async function handleRunMission(
         mode === "app" ? `\n\n${APP_OUTPUT_CONTRACT}` : ""
       }`;
       const directPlan =
-        mode === "app" && !previousAppCode
+        mode === "app" && !previousAppCode && !body.skipPlanning
           ? await planBrief(body.prompt!.trim(), { name: parent.name, role: parent.role, systemPrompt: parent.systemPrompt }, env, byok)
           : null;
       const [missionBlobRaw, runDirect] = await Promise.all([
@@ -1952,7 +1954,7 @@ async function handleRunMission(
         spec: specs[idx],
         casualRequest: body.prompt!.trim(),
         makeUserPrompt: (plan) => buildPromptFor(plan),
-        planFirst: mode === "app" && !previousAppCode,
+        planFirst: mode === "app" && !previousAppCode && !body.skipPlanning,
         mode,
         maxTokens: specialistMaxTokens,
         env,

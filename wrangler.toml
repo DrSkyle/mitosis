@@ -2,6 +2,9 @@ name = "mitosis-devilabs"
 main = "worker/index.ts"
 compatibility_date = "2026-12-01"
 
+# Serve the site on its own domain (also lets the Worker reach providers that block *.workers.dev).
+routes = [{ pattern = "mitosis.devilabs.dev", custom_domain = true }]
+
 [ai]
 binding = "AI"
 

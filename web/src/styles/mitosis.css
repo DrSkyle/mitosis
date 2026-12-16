@@ -736,3 +736,16 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 .file-list { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--space-sm); }
 .file-chip { font-family: var(--font-mono); font-size: var(--text-xs); padding: 3px 10px; border-radius: 999px; background: var(--color-panel-2); color: var(--color-muted); }
 .file-chip--on { background: var(--color-a-dim); color: var(--color-a-text); }
+
+/* Duel lanes: honest states */
+.lane-screen iframe { width: 200%; height: 200%; border: 0; transform: scale(0.5); transform-origin: 0 0; pointer-events: none; background: #fff; }
+.lane-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--color-dim); font-size: var(--text-sm); }
+.lane-skeleton { position: absolute; inset: 0; padding: 18px; display: grid; gap: 10px; align-content: start; }
+.lane-skeleton i { display: block; height: 12px; border-radius: 6px; background: var(--color-panel-2); animation: lane-pulse 1.6s ease-in-out infinite; }
+.lane-skeleton i:nth-child(1) { width: 45%; height: 18px; }
+.lane-skeleton i:nth-child(2) { width: 90%; animation-delay: .15s; }
+.lane-skeleton i:nth-child(3) { width: 70%; animation-delay: .3s; }
+.lane-skeleton i:nth-child(4) { width: 82%; animation-delay: .45s; }
+@keyframes lane-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.duel-error { padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-b); background: var(--color-b-dim); border-radius: var(--radius-lg); display: grid; gap: 8px; margin: var(--space-md) 0; }
+.duel-slow { color: var(--color-muted); font-size: var(--text-sm); }

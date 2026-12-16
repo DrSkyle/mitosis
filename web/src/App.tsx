@@ -473,6 +473,7 @@ export function App() {
   const [activeMissionId, setActiveMissionId] = useState<number | null>(null);
   const [viewingAgentId, setViewingAgentId] = useState<number | null>(null);
   const hydratedRef = useRef(false);
+  const lastRunRef = useRef<Parameters<typeof executeMission>[0]>(undefined);
   const bountiesReadyRef = useRef(false);
   const nextIdsRef = useRef({
     agentId: initial.agents.length + 1,
@@ -821,6 +822,7 @@ export function App() {
     gepaDiagnostics?: string;
     overrideFormat?: "page" | "project";
   }) => {
+    lastRunRef.current = options;
     if (activeJobs.length >= 2) {
       setRunError("2 missions are already running in parallel. Wait for one to finish.");
       return;
@@ -1026,6 +1028,7 @@ export function App() {
       if (stepTimer) window.clearInterval(stepTimer);
       setRunError(err instanceof Error ? err.message : "Mission failed.");
       setActiveStep(-1);
+      if (duelPickRef.current) setDuelOutcome("void");
       return undefined;
     } finally {
       setActiveJobs((prev) => prev.filter((j) => j.id !== jobId));
@@ -1972,7 +1975,10 @@ export function App() {
                     </span>
                     {runError ? (
                       <span className="status-line status-line--error" role="status">
-                        {runError}
+                        {runError}{" "}
+                        <button type="button" className="preset-btn" onClick={() => { setRunError(""); void executeMission(lastRunRef.current); }}>
+                          Try again
+                        </button>
                       </span>
                     ) : null}
                   </div>
@@ -2881,6 +2887,10 @@ export function App() {
           onMinimize={() => setDuelView("min")}
           onOpen={() => setDuelView("full")}
           onClose={() => setDuelView("closed")}
+          onRetry={() => {
+            setRunError("");
+            void executeMission(lastRunRef.current);
+          }}
           onViewResult={() => {
             setDuelView("closed");
             if (duelMissionId !== null) setActiveMissionId(duelMissionId);

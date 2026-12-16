@@ -519,6 +519,20 @@ export function resolveLlmTarget(
 
 // https only, and no loopback/private hosts, so a BYOK base URL cannot be used
 // to make the Worker call into internal addresses.
+// What the person sees as "the model": the provider that is really configured.
+export function providerLabel(t: { apiKey?: string; baseUrl: string; model: string; byok: boolean }): string {
+  if (t.byok) return `your key · ${t.model}`;
+  if (!t.apiKey) return "Cloudflare Workers AI (no model key is set on this site)";
+  let host = "";
+  try {
+    host = new URL(t.baseUrl).hostname;
+  } catch {
+    host = "";
+  }
+  const name = /adaptionlabs/i.test(host) ? "Adaption" : /openai\.com$/i.test(host) ? "OpenAI" : /openrouter/i.test(host) ? "OpenRouter" : host || "custom provider";
+  return `${name} · ${t.model}`;
+}
+
 export function isSafeByokBaseUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
@@ -1993,7 +2007,7 @@ async function handleRunMission(
     const builderModel = resolveLlmTarget(env, byok);
     emit?.({
       type: "model",
-      model: builderModel.apiKey ? builderModel.model : "Cloudflare Workers AI",
+      model: providerLabel(builderModel),
     });
     const runBuilder = (idx: 0 | 1) =>
       runDuelBuilder({

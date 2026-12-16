@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PreviewArt, type PreviewKind } from "./PreviewArt";
+import type { PreviewKind } from "./PreviewArt";
 
 export interface OverlayEval {
   agentId: number;
@@ -8,6 +8,7 @@ export interface OverlayEval {
   score: number;
   finishedMs?: number;
   buildStatus?: "finished" | "failed";
+  fullOutput?: string;
 }
 
 export interface OverlayMission {
@@ -58,6 +59,7 @@ interface DuelOverlayProps {
   onMinimize: () => void;
   onOpen: () => void;
   onClose: () => void;
+  onRetry: () => void;
   onViewResult: () => void;
 }
 
@@ -71,7 +73,7 @@ function clock(ms: number) {
 
 export function DuelOverlay(props: DuelOverlayProps) {
   const {
-    view, running, startedAt, prompt, error, kind, mission,
+    view, running, startedAt, prompt, error, mission,
     points, pick, outcome, live,
   } = props;
   const [now, setNow] = useState(() => Date.now());
@@ -143,13 +145,17 @@ export function DuelOverlay(props: DuelOverlayProps) {
           <span className="lane-tag">Builder {side.toUpperCase()}</span>
           <strong className="lane-name">{ev?.agentName ?? (side === "a" ? "Builder A" : "Builder B")}</strong>
         </div>
-        <div className={`lane-screen ${running && !hasLive ? "lane-screen--live" : ""}`}>
-          <PreviewArt
-            kind={kind}
-            variant={side}
-            style={hasLive || done ? { clipPath: `inset(0 0 ${100 - pct}% 0)` } : undefined}
-          />
-          {running && !hasLive ? <span className="lane-scan" /> : null}
+        <div className={`lane-screen ${running && !done ? "lane-screen--live" : ""}`}>
+          {done && ev?.fullOutput && ev.buildStatus !== "failed" ? (
+            <iframe title={`Builder ${side.toUpperCase()} result`} sandbox="allow-scripts" srcDoc={ev.fullOutput} tabIndex={-1} />
+          ) : done ? (
+            <span className="lane-empty">Nothing was built</span>
+          ) : (
+            <div className="lane-skeleton" aria-hidden="true">
+              <i /><i /><i /><i />
+            </div>
+          )}
+          {running && !done ? <span className="lane-scan" /> : null}
         </div>
         <div className="lane-bar" aria-hidden="true">
           <i style={{ width: `${hasLive || done ? pct : 0}%` }} />
@@ -159,7 +165,7 @@ export function DuelOverlay(props: DuelOverlayProps) {
             <>
               <span className="lane-score">{ev.score}</span>
               <span className="lane-badges">
-                {firstSide === side ? <span className="badge badge--fast">Finished first</span> : null}
+                {firstSide === side && ev.buildStatus !== "failed" ? <span className="badge badge--fast">Finished first</span> : null}
                 {winnerSide === side ? <span className="badge badge--win">Best build</span> : null}
                 {ev.buildStatus === "failed" ? <span className="lane-time">Didn't finish, other build kept</span> : null}
                 {ev.finishedMs !== undefined ? <span className="lane-time">{clock(ev.finishedMs)}</span> : null}
@@ -167,7 +173,7 @@ export function DuelOverlay(props: DuelOverlayProps) {
             </>
           ) : (
             <>
-              <span className="lane-building">{running ? stageText(p) : "Waiting"}</span>
+              <span className="lane-building">{running ? stageText(p) : failed ? "Stopped" : "Waiting"}</span>
               <span className="lane-badges">
                 {running && liveFirst === side ? <span className="badge badge--fast">Finished first</span> : null}
                 {ahead === side ? <span className="badge badge--ahead">Ahead</span> : null}
@@ -204,11 +210,26 @@ export function DuelOverlay(props: DuelOverlayProps) {
       <div className="duel-overlay-body">
         <p className="duel-brief">“{prompt.length > 160 ? `${prompt.slice(0, 160)}…` : prompt}”</p>
         <p className="duel-same">
-          Both builders use the same model{live.model || mission?.modelEngine ? ` (${live.model || mission?.modelEngine})` : ""}. Only
-          their prompts differ.
+          {mission?.modelEngine || live.model
+            ? `Model: ${mission?.modelEngine || live.model}. Both builders use the same model, only their prompts differ.`
+            : "Both builders use the same model. Only their prompts differ."}
         </p>
 
-        {failed ? <p className="status-line status-line--error">{error}</p> : null}
+        {failed ? (
+          <div className="duel-error" role="alert">
+            <strong>The duel did not finish</strong>
+            <p>{error}</p>
+            <div className="preset-row">
+              <button type="button" className="btn btn-primary" onClick={props.onRetry}>Try again</button>
+              <button type="button" className="btn btn-secondary" onClick={props.onClose}>Close</button>
+            </div>
+          </div>
+        ) : null}
+        {running && elapsed > 150_000 ? (
+          <p className="duel-slow" role="status">
+            This is taking longer than usual. The model may be slow right now. You can keep waiting, or close this and try again.
+          </p>
+        ) : null}
 
         <div className="lanes">
           {lane("a")}
@@ -245,9 +266,10 @@ export function DuelOverlay(props: DuelOverlayProps) {
                   Builder {s.toUpperCase()} · {STAKE} pts
                 </button>
               ))}
-              {pick ? <span className="metric-label">Locked in: Builder {pick.toUpperCase()}</span> : null}
+              {pick && running ? <span className="metric-label">Locked in: Builder {pick.toUpperCase()}</span> : null}
+              {pick && !running ? <span className="metric-label">No result for this duel, so your points are returned.</span> : null}
               {running && !pick && !anyFinished ? <span className="metric-label">Picks close when the first builder finishes.</span> : null}
-              {!running && !pick ? <span className="metric-label">Picks are made while a duel is running.</span> : null}
+              {!running && !pick && !failed ? <span className="metric-label">Picks are made while a duel is running.</span> : null}
             </div>
           )}
         </div>

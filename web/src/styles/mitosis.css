@@ -749,3 +749,10 @@ h1, h2, h3, .hero-title, .section-heading, .wordmark, .usecase-title, .step-titl
 @keyframes lane-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 .duel-error { padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-b); background: var(--color-b-dim); border-radius: var(--radius-lg); display: grid; gap: 8px; margin: var(--space-md) 0; }
 .duel-slow { color: var(--color-muted); font-size: var(--text-sm); }
+
+/* Smoke test */
+.smoke-host { position: absolute; width: 0; height: 0; overflow: hidden; opacity: 0; pointer-events: none; }
+.smoke-host iframe { width: 800px; height: 600px; border: 0; }
+.smoke-banner { display: flex; justify-content: space-between; gap: var(--space-lg); align-items: center; flex-wrap: wrap; padding: var(--space-md) var(--space-lg); border: 1px solid var(--color-b); background: var(--color-b-dim); border-radius: var(--radius-lg); margin-bottom: var(--space-md); }
+.smoke-banner ul { margin: 6px 0 0; padding-left: 18px; font-size: var(--text-sm); color: var(--color-muted); }
+.smoke-ok { color: var(--color-a-text); font-size: var(--text-sm); margin-bottom: var(--space-sm); }

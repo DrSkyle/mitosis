@@ -1,4 +1,5 @@
 import { ShareButton } from "./ShareButton";
+import { injectSmokeTest, type SmokeResult } from "../lib/smoke";
 import { downloadProjectZip, isProject, splitProject } from "../lib/project";
 import { useEffect, useState } from "react";
 import { CellMark } from "./CellMark";
@@ -97,6 +98,26 @@ export function AppPreviewArena({
     Record<number, RuntimeTelemetry>
   >({});
 
+  const [smokeMap, setSmokeMap] = useState<Record<number, SmokeResult>>({});
+  useEffect(() => {
+    const onSmoke = (event: MessageEvent) => {
+      const d = event.data as ({ __mitosisSmoke?: boolean } & Partial<SmokeResult>) | null;
+      if (!d || !d.__mitosisSmoke || typeof d.agentId !== "number") return;
+      setSmokeMap((prev) => ({
+        ...prev,
+        [d.agentId!]: {
+          agentId: d.agentId!,
+          clicked: Number(d.clicked) || 0,
+          filled: Number(d.filled) || 0,
+          errors: Array.isArray(d.errors) ? d.errors.map(String) : [],
+          dead: Array.isArray(d.dead) ? d.dead.map(String) : [],
+        },
+      }));
+    };
+    window.addEventListener("message", onSmoke);
+    return () => window.removeEventListener("message", onSmoke);
+  }, []);
+
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const data = event.data as
@@ -160,12 +181,66 @@ export function AppPreviewArena({
         <span>· {t?.overflowX ? "Sideways overflow" : "Fits the viewport"}</span>
         <span>· slop {slop}%</span>
         {t && t.mutations > 0 ? <span>· {t.mutations} live DOM updates</span> : null}
+        {(() => {
+          const sm = smokeMap[cand.agentId];
+          if (!sm) return <span>· testing every button…</span>;
+          return (
+            <span>
+              · clicked {sm.clicked} control{sm.clicked === 1 ? "" : "s"}, {sm.errors.length === 0 ? "no errors" : `${sm.errors.length} error${sm.errors.length > 1 ? "s" : ""}`}
+              {sm.dead.length ? `, ${sm.dead.length} did nothing` : ""}
+            </span>
+          );
+        })()}
       </div>
     );
   };
 
+  const winnerSmoke = smokeMap[winner?.agentId ?? -1];
+  const winnerProblems = [
+    ...(winnerSmoke?.errors ?? []).map((e) => `Error when using the app: ${e}`),
+    ...(winnerSmoke?.dead ?? []).map((d) => `The "${d}" control did nothing when clicked`),
+    ...(telemetryMap[winner?.agentId ?? -1]?.errors ?? []).map((e) => `JS runtime error: ${e}`),
+  ];
+
   return (
     <div className="app-arena">
+      <div className="smoke-host" aria-hidden="true">
+        {candidates.map((c) =>
+          c.fullOutput ? (
+            <iframe
+              key={`${missionId}-${c.agentId}`}
+              title={`smoke test ${c.agentName}`}
+              sandbox="allow-scripts"
+              srcDoc={injectSmokeTest(c.fullOutput, c.agentId)}
+              tabIndex={-1}
+            />
+          ) : null
+        )}
+      </div>
+      {winner?.fullOutput && winnerSmoke && winnerProblems.length > 0 && onGepaRepair ? (
+        <div className="smoke-banner" role="status">
+          <div>
+            <strong>The automatic check found {winnerProblems.length} problem{winnerProblems.length > 1 ? "s" : ""} in the winner</strong>
+            <ul>
+              {winnerProblems.slice(0, 4).map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={running}
+            onClick={() => onGepaRepair(winnerProblems.join("; "), winner.fullOutput || "")}
+          >
+            Fix these automatically
+          </button>
+        </div>
+      ) : winner?.fullOutput && winnerSmoke ? (
+        <p className="smoke-ok" role="status">
+          Checked automatically: clicked {winnerSmoke.clicked} control{winnerSmoke.clicked === 1 ? "" : "s"} in the winner and nothing broke.
+        </p>
+      ) : null}
       <div className="app-arena-toolbar">
         <p className="app-arena-intro">
           Both builders got the same brief. Compare the two live previews, then
